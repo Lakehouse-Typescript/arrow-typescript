@@ -7,6 +7,7 @@ import { Vector, vectorFromArray } from './vector.js';
 // One monotonically growing code space per field works for both streams and files.
 // Resolve only referenced entries, so a slice never publishes the other rows' strings.
 class DictionaryWriter {
+  readonly indexType = 'int32';
   private readonly lookup = new Map<string, number>();
   private emitted = false;
 
@@ -87,8 +88,45 @@ class DictionaryWriter {
   }
 }
 
+// A table assembled from slices can share one dictionary. Preserve its physical
+// integer type only if every dictionary value belongs to the selected rows.
+function sharedDictionary(batches: readonly RecordBatch[], i: number) {
+  const first = batches[0]!.columns[i];
+  if (!(first instanceof DictionaryVector)) return;
+  const values = first.dictionary;
+  const indexType = first.indices.type;
+  if (typeof indexType !== 'string' || !/^u?int(8|16|32|64)$/.test(indexType)) return;
+  if (values.length > batches.reduce((n, b) => n + b.numRows, 0)) return;
+  const seen = new Uint8Array(values.length);
+  let remaining = values.length;
+  for (const batch of batches) {
+    const column = batch.columns[i];
+    if (!(column instanceof DictionaryVector) || column.dictionary !== values || column.indices.type !== indexType) return;
+    const indices = column.indices;
+    const codes = indexData(indices);
+    for (let j = 0; remaining && j < codes.length; j++) {
+      const k = Number(codes[j]);
+      if (!seen[k] && indices.isValid(j)) {
+        seen[k] = 1;
+        remaining--;
+      }
+    }
+  }
+  if (remaining) return;
+  let emitted = false;
+  return {
+    indexType,
+    encode(column: Vector) {
+      if (!(column instanceof DictionaryVector)) throw new TypeError('Expected dictionary vector');
+      const dictionary = emitted ? undefined : values;
+      emitted = true;
+      return { indices: column.indices, values: dictionary, delta: false };
+    },
+  };
+}
+
 export function dictionaryWriters(schema: Schema, names?: readonly string[], batches?: readonly RecordBatch[]) {
-  const writers = new Map<number, DictionaryWriter>();
+  const writers = new Map<number, DictionaryWriter | NonNullable<ReturnType<typeof sharedDictionary>>>();
   if (names) {
     for (const name of names) {
       const i = schema.fields.findIndex(f => f.name === name);
@@ -97,7 +135,9 @@ export function dictionaryWriters(schema: Schema, names?: readonly string[], bat
     }
   } else if (batches?.length) {
     schema.fields.forEach((f, i) => {
-      if (f.type === 'utf8' && batches.every(b => b.columns[i] instanceof DictionaryVector)) {
+      const shared = sharedDictionary(batches, i);
+      if (shared) writers.set(i, shared);
+      else if (f.type === 'utf8' && batches.every(b => b.columns[i] instanceof DictionaryVector)) {
         writers.set(i, new DictionaryWriter());
       }
     });

@@ -26,6 +26,13 @@ export declare class Vector<T extends DataType = DataType> implements Iterable<V
     readonly isSlice: boolean;
     /** @internal */
     constructor(type: T, layout: Layout, offset?: number, isSlice?: boolean);
+    /** Byte or child position at a variable-width value boundary. */
+    valueOffset(index: number): number;
+    /** Physical child and row selected by a union type id. */
+    unionEntry(index: number): {
+        child: number;
+        row: number;
+    };
     isValid(index: number): boolean;
     get(index: number): ValueOf<T> | null;
     private value;
@@ -49,4 +56,16 @@ export declare function vectorFromUtf8(input: {
     length?: number;
     nullCount?: number;
 }): Vector<'utf8'>;
+/** Physical buffers for a zero-offset column. All input views remain caller-owned. */
+export interface VectorBuffers {
+    length: number;
+    nullCount?: number;
+    nullBitmap?: Uint8Array;
+    data?: ArrayBufferView;
+    valueOffsets?: ArrayBufferView;
+    typeIds?: Int8Array | Uint8Array;
+    children?: readonly Vector[];
+}
+/** Wrap an existing Arrow column without converting values through JS rows. */
+export declare function vectorFromBuffers<const T extends DataType>(type: T, input: VectorBuffers): Vector<T>;
 export {};

@@ -18,6 +18,7 @@ export type DataType = Primitive
   | { readonly kind: 'list' | 'largeList'; readonly child: Field }
   | { readonly kind: 'fixedSizeList'; readonly child: Field; readonly size: number }
   | { readonly kind: 'map'; readonly child: Field; readonly keysSorted: boolean }
+  | { readonly kind: 'denseUnion' | 'sparseUnion'; readonly fields: readonly Field[]; readonly typeIds: readonly number[] }
   | { readonly kind: 'struct'; readonly fields: readonly Field[] };
 
 export type ValueOf<T extends DataType> =
@@ -30,6 +31,8 @@ export type ValueOf<T extends DataType> =
   T extends { kind: 'map' } ? readonly (readonly [unknown, unknown])[] :
   T extends { kind: 'list' | 'largeList' | 'fixedSizeList'; child: Field<infer C> } ?
     DataType extends C ? readonly unknown[] : readonly (ValueOf<C> | null)[] :
+  T extends { kind: 'denseUnion' | 'sparseUnion' } ?
+    string | number | boolean | bigint | Uint8Array | readonly unknown[] | Record<string, unknown> :
   T extends { kind: 'struct' } ? Record<string, unknown> : number;
 
 export type Metadata = Readonly<Record<string, string>>;
@@ -103,6 +106,12 @@ export function mapType(key: DataType, value: DataType, keysSorted = false) {
   const entries = struct([field('key', key, false), field('value', value)]);
   return { kind: 'map', child: field('entries', entries, false), keysSorted } as const;
 }
+export function union(kind: 'denseUnion' | 'sparseUnion', fields: readonly Field[], typeIds = fields.map((_, i) => i)) {
+  const result = { kind, fields, typeIds };
+  validateType(result);
+  return result;
+}
+
 export function struct(fields: readonly Field[]) {
   return { kind: 'struct', fields: schema(fields).fields } as const;
 }
@@ -136,6 +145,11 @@ export function validateType(type: DataType): void {
         validateField(type.child);
         return;
       }
+      case 'denseUnion': case 'sparseUnion':
+        if (type.typeIds.length !== type.fields.length || new Set(type.typeIds).size !== type.fields.length ||
+            type.typeIds.some(id => !Number.isInteger(id) || id < 0 || id > 127)) throw new RangeError('Invalid union type ids');
+        type.fields.forEach(validateField);
+        return;
       case 'struct': schema(type.fields); return;
       case 'decimal':
         if (![32, 64, 128, 256].includes(type.bitWidth) || !Number.isInteger(type.precision) ||

@@ -90,7 +90,7 @@ function integer(t: Meta): NumericType {
 }
 
 function decodeType(id: number, t: Meta, children: Field[]): DataType {
-  if (![12, 13, 16, 17, 21].includes(id)) check(!children.length, 'unexpected child fields');
+  if (![12, 13, 14, 16, 17, 21].includes(id)) check(!children.length, 'unexpected child fields');
   switch (id) {
     case 1: return 'null';
     case 2: return integer(t);
@@ -126,6 +126,14 @@ function decodeType(id: number, t: Meta, children: Field[]): DataType {
     case 19: return 'largeBinary';
     case 20: return 'largeUtf8';
     case 13: return { kind: 'struct', fields: children };
+    case 14: {
+      const mode = t.short(0);
+      check(mode === 0 || mode === 1, 'union mode');
+      const ids = t.vector(1, 4);
+      check(!ids.length || ids.length === children.length, 'union type id count');
+      const typeIds = children.map((_, i) => ids.length ? t.data.getInt32(ids.start + 4 * i, true) : i);
+      return { kind: mode ? 'denseUnion' : 'sparseUnion', fields: children, typeIds };
+    }
     case 15: return { kind: 'fixedSizeBinary', byteWidth: t.int(0) };
     default: throw new TypeError('Unsupported Arrow type id ' + id);
   }

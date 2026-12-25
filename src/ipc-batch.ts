@@ -96,6 +96,19 @@ export class BatchReader {
       const children: Vector[] = [];
       if (type === 'null') {
         check(nullCount === length, 'null vector count');
+      } else if (typeof type === 'object' && 'typeIds' in type) {
+        check(!nullCount, 'union validity');
+        const ids = nextBuffer(length);
+        data.push(ids);
+        const dense = type.kind === 'denseUnion';
+        if (dense) data.push(nextBuffer(length * 4));
+        const offsets = dense ? view(data[1]!) : undefined;
+        for (const child of type.fields) children.push(read(child, dense ? undefined : length));
+        for (let i = 0; i < length; ++i) {
+          const child = children[type.typeIds.indexOf(ids[i]!)];
+          const pos = offsets ? offsets.getInt32(i * 4, true) : i;
+          check(child && pos >= 0 && pos < child.length, 'invalid union child or offset');
+        }
       } else {
         const bitmapSize = Math.ceil(length / 8);
         const validity = nextBuffer(nullCount ? bitmapSize : 0);

@@ -24,7 +24,7 @@ export function openIPCFile(input: Uint8Array | ArrayBuffer, options: IPCReadOpt
   return readFile(bytes, readLimits(options));
 }
 
-function readFile(bytes: Uint8Array, limits: Required<IPCReadOptions>): IPCFile {
+function fileBlocks(bytes: Uint8Array, limits: Required<IPCReadOptions>) {
   const end = bytes.length - 10;
   check(end >= 8 && hasMagic(bytes, end + 4), 'missing file trailer');
   const footerSize = view(bytes).getInt32(end, true);
@@ -33,7 +33,7 @@ function readFile(bytes: Uint8Array, limits: Required<IPCReadOptions>): IPCFile 
   check(footerSize > 0 && start >= 8, 'footer length');
   const footer = new Meta(view(bytes.subarray(start, end)));
   check([3, 4].includes(footer.short(0)), 'unsupported file version');
-  const reader = new BatchReader(decodeSchema(footer.table(1)), limits.maxDecodedBytes);
+  const info = decodeSchema(footer.table(1));
   const data = view(bytes);
   const dictionaries = footer.vector(2, 24);
   const records = footer.vector(3, 24);
@@ -54,6 +54,12 @@ function readFile(bytes: Uint8Array, limits: Required<IPCReadOptions>): IPCFile 
     const body = bytes.subarray(bodyStart, bodyStart + bodyLength);
     return { message, body };
   }
+  return { info, dictionaries, records, block, footer };
+}
+
+function readFile(bytes: Uint8Array, limits: Required<IPCReadOptions>): IPCFile {
+  const { info, dictionaries, records, block, footer } = fileBlocks(bytes, limits);
+  const reader = new BatchReader(info, limits.maxDecodedBytes);
   for (let i = 0; i < dictionaries.length; ++i) {
     const { message, body } = block(2, dictionaries.start + i * 24);
     reader.dictionary(message.header, body);
@@ -99,24 +105,8 @@ export function tableFromIPC(input: Uint8Array | ArrayBuffer, options: IPCReadOp
   }
   const batches: RecordBatch[] = [];
   const stream = new StreamReader(limits);
-  let pos = 0;
-  function take(n: number) {
-    check(n >= 0 && pos + n <= bytes.length, 'truncated stream');
-    const start = pos;
-    pos += n;
-    return bytes.subarray(start, pos);
-  }
-  while (pos < bytes.length) {
-    let length = view(take(4)).getInt32(0, true);
-    if (length === -1) length = view(take(4)).getInt32(0, true);
-    if (length === 0) {
-      check(pos === bytes.length, 'trailing bytes after stream');
-      break;
-    }
-    check(length <= limits.maxMetadataBytes, 'metadata limit');
-    const message = decodeMessage(take(length));
-    check(message.length <= limits.maxBodyBytes, 'body limit');
-    const batch = stream.accept(message, take(message.length));
+  for (const { message, body } of streamFrames(bytes, limits)) {
+    const batch = stream.accept(message, body);
     if (batch) batches.push(batch);
   }
   check(stream.reader, 'missing schema');
@@ -184,4 +174,100 @@ export async function* readIPCStream(
   } finally {
     await input.return(undefined);
   }
+}
+
+/** Consume the separate header and body supplied by message-based transports. */
+export function createIPCMessageReader(options: IPCReadOptions = {}) {
+  const limits = readLimits(options);
+  const stream = new StreamReader(limits);
+  return {
+    get schema(): Schema | undefined { return stream.reader?.schema; },
+    read(header: Uint8Array, body: Uint8Array): RecordBatch | undefined {
+      check(header.length <= limits.maxMetadataBytes, 'metadata limit');
+      const message = decodeMessage(header);
+      check(message.length <= limits.maxBodyBytes, 'body limit');
+      check(body.length === message.length, 'message body length mismatch');
+      return stream.accept(message, body);
+    },
+  };
+}
+
+function* streamFrames(bytes: Uint8Array, limits: Required<IPCReadOptions>) {
+  let pos = 0;
+  function take(n: number) {
+    check(n >= 0 && pos + n <= bytes.length, 'truncated stream');
+    const start = pos;
+    pos += n;
+    return bytes.subarray(start, pos);
+  }
+  while (pos < bytes.length) {
+    let length = view(take(4)).getInt32(0, true);
+    if (length === -1) length = view(take(4)).getInt32(0, true);
+    if (length === 0) {
+      check(pos === bytes.length, 'trailing bytes after stream');
+      break;
+    }
+    check(length <= limits.maxMetadataBytes, 'metadata limit');
+    const message = decodeMessage(take(length));
+    check(message.length <= limits.maxBodyBytes, 'body limit');
+    yield { message, body: take(message.length) };
+  }
+}
+
+export interface IPCBatchLayout {
+  readonly body: Uint8Array;
+  readonly length: number;
+  readonly nodes: readonly { length: number; nullCount: number }[];
+  readonly buffers: readonly { offset: number; length: number }[];
+  readonly compression?: 'lz4' | 'zstd';
+}
+
+function layout(header: Meta, body: Uint8Array): IPCBatchLayout {
+  const nodes = header.vector(1, 16);
+  const buffers = header.vector(2, 16);
+  const read = (pos: number) => size(header.data.getBigInt64(pos, true));
+  const codec = header.slot(3) ? header.table(3) : undefined;
+  if (codec) check(codec.byte(0) <= 1 && codec.byte(1) === 0, 'unsupported compression');
+  return {
+    body, length: size(header.long(0)),
+    nodes: Array.from({ length: nodes.length }, (_, i) => ({
+      length: read(nodes.start + i * 16), nullCount: read(nodes.start + i * 16 + 8),
+    })),
+    buffers: Array.from({ length: buffers.length }, (_, i) => {
+      const offset = read(buffers.start + i * 16), length = read(buffers.start + i * 16 + 8);
+      check(offset + length <= body.length, 'buffer bounds');
+      return { offset, length };
+    }),
+    ...(codec && { compression: codec.byte(0) ? 'zstd' : 'lz4' }),
+  };
+}
+
+/** Inspect dictionary-free IPC for consumers with their own asynchronous buffer codecs. */
+export function inspectIPCBatches(bytes: Uint8Array, options: IPCReadOptions = {}): {
+  schema: Schema; batches: Iterable<IPCBatchLayout>;
+} {
+  const limits = readLimits(options);
+  if (hasMagic(bytes, 0)) {
+    const { info, dictionaries, records, block } = fileBlocks(bytes, limits);
+    check(!dictionaries.length && !info.dictionaries.size, 'expected dictionary-free file');
+    function* batches() {
+      for (let i = 0; i < records.length; ++i) {
+        const { message, body } = block(3, records.start + i * 24);
+        yield layout(message.header, body);
+      }
+    }
+    return { schema: info.schema, batches: batches() };
+  }
+  const frames = streamFrames(bytes, limits);
+  const first = frames.next();
+  check(!first.done && first.value.message.kind === 1 && !first.value.body.length, 'expected schema');
+  const info = decodeSchema(first.value.message.header);
+  check(!info.dictionaries.size, 'expected dictionary-free stream');
+  function* batches() {
+    for (const { message, body } of frames) {
+      check(message.kind === 3, 'expected record batch');
+      yield layout(message.header, body);
+    }
+  }
+  return { schema: info.schema, batches: batches() };
 }

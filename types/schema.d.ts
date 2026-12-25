@@ -44,6 +44,10 @@ export type DataType = Primitive | {
     readonly child: Field;
     readonly keysSorted: boolean;
 } | {
+    readonly kind: 'denseUnion' | 'sparseUnion';
+    readonly fields: readonly Field[];
+    readonly typeIds: readonly number[];
+} | {
     readonly kind: 'struct';
     readonly fields: readonly Field[];
 };
@@ -60,6 +64,8 @@ export type ValueOf<T extends DataType> = T extends 'null' ? null : T extends 'b
     kind: 'list' | 'largeList' | 'fixedSizeList';
     child: Field<infer C>;
 } ? DataType extends C ? readonly unknown[] : readonly (ValueOf<C> | null)[] : T extends {
+    kind: 'denseUnion' | 'sparseUnion';
+} ? string | number | boolean | bigint | Uint8Array | readonly unknown[] | Record<string, unknown> : T extends {
     kind: 'struct';
 } ? Record<string, unknown> : number;
 export type Metadata = Readonly<Record<string, string>>;
@@ -82,37 +88,42 @@ export declare function timestamp<const U extends TimeUnit>(unit: U, timezone?: 
     readonly timezone?: string;
 };
 export declare function decimal(precision: number, scale?: number, bitWidth?: 32 | 64 | 128 | 256): {
-    readonly kind: 'decimal';
+    readonly kind: "decimal";
     readonly precision: number;
     readonly scale: number;
     readonly bitWidth: 32 | 64 | 128 | 256;
 };
 export declare function list<const T extends DataType>(type: T, nullable?: boolean): {
-    readonly kind: 'list';
+    readonly kind: "list";
     readonly child: Field<T>;
 };
 export declare function largeList<const T extends DataType>(type: T, nullable?: boolean): {
-    readonly kind: 'largeList';
+    readonly kind: "largeList";
     readonly child: Field<T>;
 };
 export declare function fixedSizeList<const T extends DataType>(type: T, size: number, nullable?: boolean): {
-    readonly kind: 'fixedSizeList';
+    readonly kind: "fixedSizeList";
     readonly child: Field<T>;
     readonly size: number;
 };
 export declare function mapType(key: DataType, value: DataType, keysSorted?: boolean): {
-    readonly kind: 'map';
+    readonly kind: "map";
     readonly child: Field<{
-        readonly kind: 'struct';
+        readonly kind: "struct";
         readonly fields: readonly Field<DataType>[];
     }>;
     readonly keysSorted: boolean;
 };
+export declare function union(kind: 'denseUnion' | 'sparseUnion', fields: readonly Field[], typeIds?: number[]): {
+    kind: "denseUnion" | "sparseUnion";
+    fields: readonly Field<DataType>[];
+    typeIds: number[];
+};
 export declare function struct(fields: readonly Field[]): {
-    readonly kind: 'struct';
+    readonly kind: "struct";
     readonly fields: readonly Field<DataType>[];
 };
-export declare const units: readonly ['s', 'ms', 'us', 'ns'];
+export declare const units: readonly ["s", "ms", "us", "ns"];
 export declare function offsetWidth(type: DataType): 0 | 4 | 8;
 export declare function validateType(type: DataType): void;
 export declare function equal(a: unknown, b: unknown): boolean;

@@ -52,17 +52,21 @@ function encodeType(type: DataType): [number, ReturnType<typeof table>] {
     case 'fixedSizeList': return [16, table(int(type.size))];
     case 'map': return [17, table(byte(+type.keysSorted))];
     case 'struct': return [13, table()];
+    case 'denseUnion': case 'sparseUnion':
+      return [14, table(short(type.kind === 'denseUnion' ? 1 : 0),
+        structs(type.typeIds, 4, (view, pos, id) => view.setInt32(pos, id, true)))];
     case 'fixedSizeBinary': return [15, table(int(type.byteWidth))];
     case 'duration': return [18, table(short(units.indexOf(type.unit)))];
   }
 }
 
-function encodeField(f: Field, dictionaryId?: number): ReturnType<typeof table> {
+function encodeField(f: Field, dictionaryId?: number, indexType = 'int32'): ReturnType<typeof table> {
   const type = f.type;
   const [id, value] = encodeType(type);
   const children = typeof type === 'string' ? [] :
-    'child' in type ? [type.child] : type.kind === 'struct' ? type.fields : [];
-  const dictionary = dictionaryId === undefined ? undefined : table(long(dictionaryId), table(int(32), byte(1)));
+    'child' in type ? [type.child] : 'fields' in type ? type.fields : [];
+  const dictionary = dictionaryId === undefined ? undefined : table(long(dictionaryId),
+    table(int(Number(indexType.replace(/^u?int/, ''))), byte(+indexType.startsWith('int'))));
   return table(string(f.name), byte(+f.nullable), byte(id), value, dictionary,
     references(children.map(child => encodeField(child))), metadata(f.metadata));
 }
@@ -70,7 +74,7 @@ function encodeField(f: Field, dictionaryId?: number): ReturnType<typeof table> 
 function encodeSchema(s: Schema, writers: Dictionaries, compression?: Compression) {
   if (compression !== undefined && compression !== 'lz4' && compression !== 'zstd') throw new TypeError('Invalid IPC compression');
   const features = compression ? structs([2n], 8, (data, pos, feature) => data.setBigInt64(pos, feature, true)) : undefined;
-  return table(undefined, references(s.fields.map((f, i) => encodeField(f, writers.has(i) ? i : undefined))), metadata(s.metadata), features);
+  return table(undefined, references(s.fields.map((f, i) => encodeField(f, writers.has(i) ? i : undefined, writers.get(i)?.indexType))), metadata(s.metadata), features);
 }
 
 function frame(kind: number, header: ReturnType<typeof table>, size: number, custom: Metadata = {}): Uint8Array {
@@ -190,4 +194,27 @@ export async function* writeIPCStream(
     }
   }
   yield eos.slice();
+}
+
+/** A transport message. The header excludes the stream length prefix. */
+export interface IPCMessage {
+  readonly header: Uint8Array;
+  readonly body: Uint8Array;
+}
+
+/** One encoder per stream, retaining dictionary state between record batches. */
+export function createIPCMessageWriter(
+  schema: Schema, { compression, dictionaryColumns }: IPCWriteOptions = {},
+) {
+  const writers = dictionaryWriters(schema, dictionaryColumns);
+  const header = schemaFrame(schema, writers, compression).subarray(8);
+  return {
+    schema: { header, body: new Uint8Array(0) } as IPCMessage,
+    *write(batch: RecordBatch): Generator<IPCMessage, void, unknown> {
+      if (!equal(schema, batch.schema)) throw new TypeError('Record batch schema mismatch');
+      for (const encoded of messages(batch, writers, compression)) {
+        yield { header: encoded.header.subarray(8), body: join(encoded.chunks) };
+      }
+    },
+  };
 }

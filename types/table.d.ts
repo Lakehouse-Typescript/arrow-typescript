@@ -10,6 +10,7 @@ export declare class RecordBatch implements Iterable<Row> {
     readonly metadata: Metadata;
     constructor(schema: Schema, columns: readonly Vector[], numRows?: number, metadata?: Metadata);
     getChild(name: string): Vector | null;
+    getChildAt(index: number): Vector | null;
     get(index: number): Row | null;
     select(names: readonly string[]): RecordBatch;
     slice(start?: number, end?: number): RecordBatch;
@@ -28,6 +29,7 @@ export declare class Table implements Iterable<Row> {
     constructor(schema: Schema, batches: readonly RecordBatch[], fileMetadata?: Metadata);
     get(index: number): Row | null;
     getChild(name: string): Vector | null;
+    getChildAt(i: number): Vector | null;
     select(names: readonly string[]): Table;
     slice(start?: number, end?: number): Table;
     concat(...others: Table[]): Table;

@@ -46,7 +46,10 @@ export class RecordBatch implements Iterable<Row> {
   }
 
   getChild(name: string): Vector | null {
-    return this.columns[this.schema.fields.findIndex(f => f.name === name)] ?? null;
+    return this.getChildAt(this.schema.fields.findIndex(f => f.name === name));
+  }
+  getChildAt(index: number): Vector | null {
+    return this.columns[index] ?? null;
   }
   get(index: number): Row | null {
     if (!Number.isInteger(index) || index < 0 || index >= this.numRows) return null;
@@ -123,8 +126,10 @@ export class Table implements Iterable<Row> {
     return this.batches[lo]!.get(index - (this.ends[lo - 1] ?? 0));
   }
   getChild(name: string): Vector | null {
-    const i = this.schema.fields.findIndex(f => f.name === name);
-    if (i < 0) return null;
+    return this.getChildAt(this.schema.fields.findIndex(f => f.name === name));
+  }
+  getChildAt(i: number): Vector | null {
+    if (!Number.isInteger(i) || i < 0 || i >= this.numCols) return null;
     if (this.batches.length === 1) return this.batches[0]!.columns[i]!;
     return this.columnViews[i] ??= new ChunkedVector(this.schema.fields[i]!.type, this.batches.map(b => b.columns[i]!));
   }

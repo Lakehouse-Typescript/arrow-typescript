@@ -11,3 +11,26 @@ export interface IPCFile {
 export declare function openIPCFile(input: Uint8Array | ArrayBuffer, options?: IPCReadOptions): IPCFile;
 export declare function tableFromIPC(input: Uint8Array | ArrayBuffer, options?: IPCReadOptions): Table;
 export declare function readIPCStream(source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>, options?: IPCReadOptions): AsyncGenerator<RecordBatch>;
+/** Consume the separate header and body supplied by message-based transports. */
+export declare function createIPCMessageReader(options?: IPCReadOptions): {
+    readonly schema: Schema | undefined;
+    read(header: Uint8Array, body: Uint8Array): RecordBatch | undefined;
+};
+export interface IPCBatchLayout {
+    readonly body: Uint8Array;
+    readonly length: number;
+    readonly nodes: readonly {
+        length: number;
+        nullCount: number;
+    }[];
+    readonly buffers: readonly {
+        offset: number;
+        length: number;
+    }[];
+    readonly compression?: 'lz4' | 'zstd';
+}
+/** Inspect dictionary-free IPC for consumers with their own asynchronous buffer codecs. */
+export declare function inspectIPCBatches(bytes: Uint8Array, options?: IPCReadOptions): {
+    schema: Schema;
+    batches: Iterable<IPCBatchLayout>;
+};

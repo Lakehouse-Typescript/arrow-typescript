@@ -86,6 +86,26 @@ function build(type: DataType, values: Values): Layout {
     for (const v of values) if (v != null) throw new TypeError('Expected null');
     return { length, nullCount: length, buffers: [], children: [] };
   }
+  if (typeof type === 'object' && 'typeIds' in type) {
+    const ids = new Uint8Array(length);
+    const dense = type.kind === 'denseUnion';
+    const offsets = dense ? new Int32Array(length) : undefined;
+    const children = type.fields.map((): unknown[] => dense ? [] : Array(length).fill(null));
+    for (let i = 0; i < length; i++) {
+      const item = values[i];
+      if (!isRow(item) || typeof item.typeId !== 'number') throw new TypeError('Expected a tagged union value');
+      const pos = type.typeIds.indexOf(item.typeId);
+      if (pos < 0) throw new RangeError('Invalid union type id');
+      ids[i] = item.typeId;
+      const child = children[pos]!;
+      if (offsets) {
+        offsets[i] = child.length;
+        child.push(item.value);
+      } else child[i] = item.value;
+    }
+    return { length, nullCount: 0, buffers: offsets ? [ids, bytesOf(offsets)] : [ids],
+      children: children.map((column, i) => vectorFromArray(column, type.fields[i]!.type)) };
+  }
   let nullCount = 0;
   let valid = empty;
   if (Array.isArray(values)) {
@@ -251,6 +271,27 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
     }
   }
 
+  /** Byte or child position at a variable-width value boundary. */
+  valueOffset(index: number): number {
+    if (!Number.isInteger(index) || index < 0 || index > this.length) throw new RangeError('Invalid offset index');
+    if (this.layout.deferred) return this.compact().valueOffset(index);
+    if (this.offsets) return Number(this.offsets[this.offset + index]);
+    if (typeof this.type === 'object' && this.type.kind === 'fixedSizeList') return (this.offset + index) * this.type.size;
+    throw new TypeError('Expected an offset-based vector');
+  }
+
+  /** Physical child and row selected by a union type id. */
+  unionEntry(index: number): { child: number; row: number } {
+    const type = this.type;
+    if (typeof type !== 'object' || !('typeIds' in type)) throw new TypeError('Expected union vector');
+    if (!Number.isInteger(index) || index < 0 || index >= this.length) throw new RangeError('Invalid union row');
+    const i = index + this.offset;
+    const child = type.typeIds.indexOf(this.buffers[0]![i]!);
+    const bytes = this.buffers[1];
+    const row = bytes ? new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getInt32(i * 4, true) : i;
+    return { child, row };
+  }
+
   isValid(index: number): boolean {
     return Number.isInteger(index) && index >= 0 && index < this.length && this.type !== 'null' &&
       (!this.nullCount || bit(this.buffers[0]!, this.offset + index));
@@ -270,6 +311,10 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
 
   private value(i: number): unknown {
     const type = this.type;
+    if (typeof type === 'object' && 'typeIds' in type) {
+      const { child, row } = this.unionEntry(i - this.offset);
+      return this.children[child]!.get(row);
+    }
     if (typeof type === 'object' && type.kind === 'fixedSizeList') {
       return Array.from({ length: type.size }, (_, j) => this.children[0]!.get(i * type.size + j));
     }
@@ -333,6 +378,7 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
     if (parts.length === 0) return vectorFromArray([], type);
     if (parts.length === 1) return parts[0]!;
     if (parts.some(part => part.layout.deferred)) parts = parts.map(part => part.layout.deferred ? part.compact() : part);
+    if (typeof type === 'object' && 'typeIds' in type) return combineUnions(type, parts, length);
     const buffers: Uint8Array[] = [], children: Vector[] = [];
     function bitmap(validity: boolean) {
       const bytes = new Uint8Array(Math.ceil(length / 8));
@@ -396,6 +442,7 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
   compact(): Vector<T> {
     if (!this.isSlice) return this;
     const { type, length, nullCount, offset } = this;
+    if (typeof type === 'object' && 'typeIds' in type) return combineUnions(type, [this], length);
     const end = offset + length;
     const buffers: Uint8Array[] = [];
     const children: Vector[] = [];
@@ -432,6 +479,33 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
     for (let i = 0; i < values.length; i++) values[i] = this.get(i);
     return values;
   }
+}
+
+// Rebase child offsets while retaining each selected value's original type id.
+function combineUnions<T extends DataType>(type: T, parts: readonly Vector<T>[], length: number): Vector<T> {
+  if (typeof type !== 'object' || !('typeIds' in type)) throw new TypeError('Expected union');
+  const ids = new Uint8Array(length);
+  const offsets = type.kind === 'denseUnion' ? new Int32Array(length) : undefined;
+  const children = type.fields.map((): Vector[] => []);
+  let base = 0;
+  for (const part of parts) {
+    ids.set(part.buffers[0]!.subarray(part.offset, part.offset + part.length), base);
+    if (offsets) {
+      const bytes = part.buffers[1]!;
+      const positions = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      for (let i = 0; i < part.length; i++) {
+        const child = type.typeIds.indexOf(ids[base + i]!);
+        const pos = positions.getInt32((part.offset + i) * 4, true);
+        offsets[base + i] = children[child]!.length;
+        children[child]!.push(part.children[child]!.slice(pos, pos + 1));
+      }
+    } else {
+      part.children.forEach((v, i) => children[i]!.push(v.slice(part.offset, part.offset + part.length)));
+    }
+    base += part.length;
+  }
+  return new Vector(type, { length, nullCount: 0, buffers: offsets ? [ids, bytesOf(offsets)] : [ids],
+    children: children.map((parts, i) => Vector.concat(type.fields[i]!.type, parts).compact()) });
 }
 
 export function sliceBounds(length: number, start: number, end: number): [number, number] {
@@ -473,4 +547,73 @@ export function vectorFromUtf8(input: {
     length, nullCount, children: [],
     buffers: [nullBitmap.subarray(0, Math.ceil(length / 8)), bytesOf(valueOffsets.subarray(0, length + 1)), data.subarray(0, previous)],
   });
+}
+
+/** Physical buffers for a zero-offset column. All input views remain caller-owned. */
+export interface VectorBuffers {
+  length: number;
+  nullCount?: number;
+  nullBitmap?: Uint8Array;
+  data?: ArrayBufferView;
+  valueOffsets?: ArrayBufferView;
+  typeIds?: Int8Array | Uint8Array;
+  children?: readonly Vector[];
+}
+
+/** Wrap an existing Arrow column without converting values through JS rows. */
+export function vectorFromBuffers<const T extends DataType>(type: T, input: VectorBuffers): Vector<T> {
+  validateType(type);
+  const { length, nullBitmap, data, valueOffsets, typeIds, children = [] } = input;
+  if (!Number.isInteger(length) || length < 0 || length > 0x7fffffff) throw new RangeError('Invalid vector length');
+  if (nullBitmap && nullBitmap.byteLength < Math.ceil(length / 8)) throw new RangeError('Short validity bitmap');
+  const nullCount = type === 'null' ? length : nullBitmap ? length - countValid(nullBitmap, 0, length) : 0;
+  if (input.nullCount !== undefined && input.nullCount !== nullCount) throw new RangeError('Inconsistent null count');
+  const buffers: Uint8Array[] = [];
+  function add(bytes: ArrayBufferView | undefined, minimum: number) {
+    if (!bytes || bytes.byteLength < minimum) throw new RangeError('Missing or short Arrow buffer');
+    buffers.push(bytesOf(bytes));
+  }
+  if (typeof type === 'object' && 'typeIds' in type) {
+    if (nullCount || nullBitmap) throw new TypeError('Union validity belongs to its children');
+    add(typeIds, length);
+    if (type.kind === 'denseUnion') add(valueOffsets, length * 4);
+  } else if (type !== 'null') {
+    add(nullBitmap ?? empty, nullCount || nullBitmap ? Math.ceil(length / 8) : 0);
+    const width = offsetWidth(type);
+    if (width) add(valueOffsets, (length + 1) * width);
+    const numeric = physical(type);
+    if (numeric) add(data, length * numericArrays[numeric].BYTES_PER_ELEMENT);
+    else if (type === 'bool') add(data, Math.ceil(length / 8));
+    else if (type === 'float16') add(data, 2 * length);
+    else if (typeof type === 'string') add(data, 0);
+    else if (type.kind === 'fixedSizeBinary') add(data, length * type.byteWidth);
+    else if (type.kind === 'decimal') add(data, length * (type.bitWidth / 8));
+  }
+  const fields = typeof type === 'object' ? ('fields' in type ? type.fields : 'child' in type ? [type.child] : []) : [];
+  if (fields.length !== children.length || fields.some((f, i) => !equal(f.type, children[i]!.type))) {
+    throw new TypeError('Arrow child type mismatch');
+  }
+  if (typeof type === 'object') {
+    if ((type.kind === 'struct' || type.kind === 'sparseUnion') && children.some(c => c.length !== length)) {
+      throw new RangeError('Arrow child length mismatch');
+    }
+    if (type.kind === 'fixedSizeList' && children[0]!.length !== length * type.size) throw new RangeError('Arrow list length mismatch');
+  }
+  const result = new Vector(type, { length, nullCount, buffers, children });
+  if (offsetWidth(type)) {
+    const limit = children[0]?.length ?? data!.byteLength;
+    let last = 0;
+    for (let i = 0; i <= length; ++i) {
+      const end = result.valueOffset(i);
+      if (end < last || end > limit) throw new RangeError('Invalid Arrow value offsets');
+      last = end;
+    }
+  }
+  if (typeIds) {
+    for (let i = 0; i < length; i++) {
+      const { child, row } = result.unionEntry(i);
+      if (row < 0 || row >= (children[child]?.length ?? 0)) throw new RangeError('Invalid Arrow union offset');
+    }
+  }
+  return result;
 }

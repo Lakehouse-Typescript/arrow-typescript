@@ -170,6 +170,11 @@ offsets through their regular and large variants.
 | Time, Timestamp, Duration | number for Time32, bigint for 64-bit counts in the declared unit |
 | List, LargeList, FixedSizeList, Struct | nested arrays and plain objects |
 | Map | ordered key-value pairs, preserving duplicate keys |
+| DenseUnion, SparseUnion | active child value, with physical tags available through `unionEntry` |
+
+Use `union('denseUnion', [field('n', 'int32'), field('s', 'utf8')], [3, 7])`
+with input values like `{ typeId: 7, value: 'Berlin' }`. Both union layouts
+retain their type IDs through IPC.
 
 Specify time and duration as `{ kind: 'time', unit: 'ms' }` or
 `{ kind: 'duration', unit: 'us' }`. Units are `s`, `ms`, `us` and `ns`.
@@ -202,3 +207,18 @@ for reproducible comparisons with Apache Arrow JS and the
 for performance priorities.
 
 Licensed under Apache-2.0.
+
+## Buffer and transport APIs
+
+`vectorFromBuffers('int32', { length: 2, data: Int32Array.of(4, 8) })`
+wraps typed data directly. Nested columns accept `children`, variable-length
+columns accept `valueOffsets`, and `nullBitmap` marks valid rows with set bits.
+The caller owns the buffers and keeps them stable for the vector's lifetime.
+
+For Flight and other framed transports, send the `schema` message from
+`createIPCMessageWriter(schema)` first, then each message from `write(batch)`.
+Pass each header and body to the same `createIPCMessageReader().read(header, body)`
+instance. Schema and dictionary messages update reader state. Record messages
+return a batch. `inspectIPCBatches(bytes)` exposes the schema, nodes, encoded
+buffer ranges and compression for dictionary-free streams and files so a
+storage reader can use its own codecs.
