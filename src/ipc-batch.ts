@@ -1,3 +1,4 @@
+import { ChunkedVector } from './chunked.js';
 import { countValid } from './bitmap.js';
 import { DictionaryVector } from './dictionary.js';
 import { decompress } from './compression.js';
@@ -16,6 +17,7 @@ function readCount(value: bigint) {
 
 export class BatchReader {
   private readonly values = new Map<bigint, Vector>();
+  private readonly levels = new Map<bigint, (Vector | undefined)[]>();
   readonly schema: Schema;
 
   private readonly info: SchemaInfo;
@@ -37,8 +39,22 @@ export class BatchReader {
     if (header.byte(2)) {
       const previous = this.values.get(id);
       check(previous, 'dictionary delta without base');
-      this.values.set(id, Vector.concat(entry.type, [previous, values]));
+      if (!values.length) return;
+      // Merge like a binary counter. Each batch keeps its original dictionary
+      // snapshot, and successive deltas share buffers with all earlier ones.
+      const levels = this.levels.get(id) ?? [previous];
+      let carry = values;
+      let i = 0;
+      while (levels[i]) {
+        carry = new ChunkedVector(entry.type, [levels[i]!, carry]);
+        levels[i++] = undefined;
+      }
+      levels[i] = carry;
+      this.levels.set(id, levels);
+      const parts = levels.filter((v): v is Vector => !!v).reverse();
+      this.values.set(id, parts.length === 1 ? parts[0]! : new ChunkedVector(entry.type, parts));
     } else {
+      this.levels.delete(id);
       this.values.set(id, values);
     }
   }
