@@ -8,7 +8,7 @@ export {
   RecordBatch, Table, recordBatchFromArrays, tableFromArrays, tableFromRows,
   type Columns, type Row,
 } from './table.js';
-export { readIPCStream, tableFromIPC } from './ipc-read.js';
+export { openIPCFile, readIPCStream, tableFromIPC, type IPCFile } from './ipc-read.js';
 export { tableToIPC, writeIPCStream } from './ipc-write.js';
 export type { Compression, IPCReadOptions, IPCWriteOptions } from './ipc-options.js';
 export { ChunkedVector } from './chunked.js';

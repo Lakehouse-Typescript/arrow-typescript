@@ -2,13 +2,29 @@ import { readLimits, type IPCReadOptions } from './ipc-options.js';
 import { BatchReader } from './ipc-batch.js';
 import { check, decodeMessage, decodeSchema, Meta, size, view } from './ipc-metadata.js';
 import { magic } from './ipc-write.js';
+import type { Schema, Metadata } from './schema.js';
 import { RecordBatch, Table } from './table.js';
 
 function hasMagic(bytes: Uint8Array, offset: number) {
   return magic.every((value, i) => bytes[offset + i] === value);
 }
 
-function readFile(bytes: Uint8Array, limits: Required<IPCReadOptions>): Table {
+export interface IPCFile {
+  readonly schema: Schema;
+  readonly fileMetadata: Metadata;
+  readonly numRecordBatches: number;
+  readBatch(index: number): RecordBatch;
+}
+
+/** Read dictionaries once and decode record batches on demand from the footer index. */
+export function openIPCFile(input: Uint8Array | ArrayBuffer, options: IPCReadOptions = {}): IPCFile {
+  const bytes = input instanceof Uint8Array
+    ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength) : new Uint8Array(input);
+  check(hasMagic(bytes, 0), 'missing file magic');
+  return readFile(bytes, readLimits(options));
+}
+
+function readFile(bytes: Uint8Array, limits: Required<IPCReadOptions>): IPCFile {
   const end = bytes.length - 10;
   check(end >= 8 && hasMagic(bytes, end + 4), 'missing file trailer');
   const footerSize = view(bytes).getInt32(end, true);
@@ -18,30 +34,40 @@ function readFile(bytes: Uint8Array, limits: Required<IPCReadOptions>): Table {
   const footer = new Meta(view(bytes.subarray(start, end)));
   check([3, 4].includes(footer.short(0)), 'unsupported file version');
   const reader = new BatchReader(decodeSchema(footer.table(1)), limits.maxDecodedBytes);
-  const batches: RecordBatch[] = [];
-  for (const kind of [2, 3]) {
-    const blocks = footer.vector(kind, 24);
-    for (let i = 0; i < blocks.length; ++i) {
-      const p = blocks.start + 24 * i;
-      const offset = size(footer.data.getBigInt64(p, true));
-      const metadataLength = footer.data.getInt32(p + 8, true);
-      const bodyLength = size(footer.data.getBigInt64(p + 16, true));
-      const bodyStart = offset + metadataLength;
-      check(offset >= 8 && metadataLength > 4 && bodyStart + bodyLength <= start, 'file block bounds');
-      const first = view(bytes).getInt32(offset, true);
-      const prefix = first === -1 ? 8 : 4;
-      const length = first === -1 ? view(bytes).getInt32(offset + 4, true) : first;
-      check(length > 0 && length + prefix === metadataLength, 'file block metadata length');
-      check(length <= limits.maxMetadataBytes, 'metadata limit');
-      check(bodyLength <= limits.maxBodyBytes, 'body limit');
-      const message = decodeMessage(bytes.subarray(offset + prefix, bodyStart));
-      check(message.kind === kind && message.length === bodyLength, 'file block header mismatch');
-      const body = bytes.subarray(bodyStart, bodyStart + bodyLength);
-      if (kind === 2) reader.dictionary(message.header, body);
-      else batches.push(reader.batch(message.header, body, message.metadata));
-    }
+  const data = view(bytes);
+  const dictionaries = footer.vector(2, 24);
+  const records = footer.vector(3, 24);
+  function block(kind: 2 | 3, p: number) {
+    const offset = size(footer.data.getBigInt64(p, true));
+    const metadataLength = footer.data.getInt32(p + 8, true);
+    const bodyLength = size(footer.data.getBigInt64(p + 16, true));
+    const bodyStart = offset + metadataLength;
+    check(offset >= 8 && metadataLength > 4 && bodyStart + bodyLength <= start, 'file block bounds');
+    const first = data.getInt32(offset, true);
+    const prefix = first === -1 ? 8 : 4;
+    const length = first === -1 ? data.getInt32(offset + 4, true) : first;
+    check(length > 0 && length + prefix === metadataLength, 'file block metadata length');
+    check(length <= limits.maxMetadataBytes, 'metadata limit');
+    check(bodyLength <= limits.maxBodyBytes, 'body limit');
+    const message = decodeMessage(bytes.subarray(offset + prefix, bodyStart));
+    check(message.kind === kind && message.length === bodyLength, 'file block header mismatch');
+    const body = bytes.subarray(bodyStart, bodyStart + bodyLength);
+    return { message, body };
   }
-  return new Table(reader.schema, batches, footer.metadata(4));
+  for (let i = 0; i < dictionaries.length; ++i) {
+    const { message, body } = block(2, dictionaries.start + i * 24);
+    reader.dictionary(message.header, body);
+  }
+  return {
+    schema: reader.schema,
+    fileMetadata: footer.metadata(4),
+    numRecordBatches: records.length,
+    readBatch(index: number) {
+      if (!Number.isInteger(index) || index < 0 || index >= records.length) throw new RangeError('Batch index out of range');
+      const { message, body } = block(3, records.start + index * 24);
+      return reader.batch(message.header, body, message.metadata);
+    },
+  };
 }
 
 class StreamReader {
@@ -66,7 +92,11 @@ export function tableFromIPC(input: Uint8Array | ArrayBuffer, options: IPCReadOp
   const limits = readLimits(options);
   const bytes = input instanceof Uint8Array
     ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength) : new Uint8Array(input);
-  if (hasMagic(bytes, 0)) return readFile(bytes, limits);
+  if (hasMagic(bytes, 0)) {
+    const file = readFile(bytes, limits);
+    const batches = Array.from({ length: file.numRecordBatches }, (_, i) => file.readBatch(i));
+    return new Table(file.schema, batches, file.fileMetadata);
+  }
   const batches: RecordBatch[] = [];
   const stream = new StreamReader(limits);
   let pos = 0;
