@@ -7,6 +7,9 @@
     "type": "git",
     "url": "git+https://github.com/Lakehouse-Typescript/arrow-typescript.git"
   },
+  "homepage": "https://github.com/Lakehouse-Typescript/arrow-typescript#readme",
+  "bugs": { "url": "https://github.com/Lakehouse-Typescript/arrow-typescript/issues" },
+  "keywords": ["typescript", "apache-arrow", "arrow", "columnar", "ipc", "record-batch"],
   "type": "module",
   "sideEffects": false,
   "engines": {

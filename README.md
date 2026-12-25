@@ -7,8 +7,14 @@ A native TypeScript encoder and reader handle Arrow’s FlatBuffers metadata.
 
 ## Quick start
 
-From the package directory, run `npm run build`. To use the local
-build in a sibling project, run `npm install ../arrow-typescript` there.
+Install the package in your project.
+
+```sh
+npm install arrow-typescript
+```
+
+Save the example as `events.mjs` and run `node events.mjs`. It writes an
+Arrow IPC file in memory and reads back two columns.
 
 ```ts
 import { field, schema, tableFromArrays, tableFromIPC, tableToIPC } from 'arrow-typescript';
