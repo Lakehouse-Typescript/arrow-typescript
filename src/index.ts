@@ -10,7 +10,7 @@ export {
 } from './table.js';
 export { openIPCFile, readIPCStream, tableFromIPC, type IPCFile } from './ipc-read.js';
 export { tableToIPC, writeIPCStream } from './ipc-write.js';
-export type { Compression, IPCReadOptions, IPCWriteOptions } from './ipc-options.js';
+export type { Compression, IPCReadLimits, IPCReadOptions, IPCWriteOptions } from './ipc-options.js';
 export { ChunkedVector } from './chunked.js';
 export { DictionaryVector, dictionaryFromArray } from './dictionary.js';
 export { createIPCMessageWriter, type IPCMessage } from './ipc-write.js';

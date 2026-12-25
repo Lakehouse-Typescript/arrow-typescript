@@ -16,7 +16,10 @@ for (const format of ['file', 'stream']) {
   test(format + ' reads Apache Arrow JS dictionaries and signed integers', () => {
     const input = arrow.tableFromArrays({ text: ['b', 'a', null, 'b'], n: new Int32Array([1, -2, 3, 4]) });
     assert.equal(arrow.DataType.isDictionary(input.getChild('text').type), true);
-    const table = tableFromIPC(arrow.tableToIPC(input, format));
+    const bytes = arrow.tableToIPC(input, format);
+    const table = tableFromIPC(bytes);
+    assert.deepEqual(tableFromIPC(bytes, { columns: ['n'] }).toArray(), table.select(['n']).toArray());
+    assert.deepEqual(tableFromIPC(bytes, { columns: ['text'] }).toArray(), table.select(['text']).toArray());
     assert.deepEqual(table.getChild('text').toArray(), ['b', 'a', null, 'b']);
     assert.deepEqual(table.getChild('n').toArray(), [1, -2, 3, 4]);
   });

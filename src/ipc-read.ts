@@ -1,9 +1,11 @@
-import { readLimits, type IPCReadOptions } from './ipc-options.js';
+import { readLimits, type IPCReadLimits, type IPCReadOptions } from './ipc-options.js';
 import { BatchReader } from './ipc-batch.js';
 import { check, decodeMessage, decodeSchema, Meta, size, view } from './ipc-metadata.js';
 import { magic } from './ipc-write.js';
 import type { Schema, Metadata } from './schema.js';
 import { RecordBatch, Table } from './table.js';
+
+type ReadSettings = ReturnType<typeof readLimits>;
 
 function hasMagic(bytes: Uint8Array, offset: number) {
   return magic.every((value, i) => bytes[offset + i] === value);
@@ -24,7 +26,7 @@ export function openIPCFile(input: Uint8Array | ArrayBuffer, options: IPCReadOpt
   return readFile(bytes, readLimits(options));
 }
 
-function fileBlocks(bytes: Uint8Array, limits: Required<IPCReadOptions>) {
+function fileBlocks(bytes: Uint8Array, limits: ReadSettings) {
   const end = bytes.length - 10;
   check(end >= 8 && hasMagic(bytes, end + 4), 'missing file trailer');
   const footerSize = view(bytes).getInt32(end, true);
@@ -57,9 +59,9 @@ function fileBlocks(bytes: Uint8Array, limits: Required<IPCReadOptions>) {
   return { info, dictionaries, records, block, footer };
 }
 
-function readFile(bytes: Uint8Array, limits: Required<IPCReadOptions>): IPCFile {
+function readFile(bytes: Uint8Array, limits: ReadSettings): IPCFile {
   const { info, dictionaries, records, block, footer } = fileBlocks(bytes, limits);
-  const reader = new BatchReader(info, limits.maxDecodedBytes);
+  const reader = new BatchReader(info, limits.maxDecodedBytes, limits.columns);
   for (let i = 0; i < dictionaries.length; ++i) {
     const { message, body } = block(2, dictionaries.start + i * 24);
     reader.dictionary(message.header, body);
@@ -78,14 +80,14 @@ function readFile(bytes: Uint8Array, limits: Required<IPCReadOptions>): IPCFile 
 
 class StreamReader {
   reader?: BatchReader;
-  private readonly limits: Required<IPCReadOptions>;
-  constructor(limits: Required<IPCReadOptions>) {
+  private readonly limits: ReadSettings;
+  constructor(limits: ReadSettings) {
     this.limits = limits;
   }
   accept(message: ReturnType<typeof decodeMessage>, body: Uint8Array) {
     if (message.kind === 1) {
       check(!this.reader && !body.length, 'unexpected schema');
-      this.reader = new BatchReader(decodeSchema(message.header), this.limits.maxDecodedBytes);
+      this.reader = new BatchReader(decodeSchema(message.header), this.limits.maxDecodedBytes, this.limits.columns);
     } else {
       check(this.reader, 'expected schema before data');
       if (message.kind === 2) this.reader.dictionary(message.header, body);
@@ -192,7 +194,7 @@ export function createIPCMessageReader(options: IPCReadOptions = {}) {
   };
 }
 
-function* streamFrames(bytes: Uint8Array, limits: Required<IPCReadOptions>) {
+function* streamFrames(bytes: Uint8Array, limits: ReadSettings) {
   let pos = 0;
   function take(n: number) {
     check(n >= 0 && pos + n <= bytes.length, 'truncated stream');
@@ -243,10 +245,11 @@ function layout(header: Meta, body: Uint8Array): IPCBatchLayout {
 }
 
 /** Inspect dictionary-free IPC for consumers with their own asynchronous buffer codecs. */
-export function inspectIPCBatches(bytes: Uint8Array, options: IPCReadOptions = {}): {
+export function inspectIPCBatches(bytes: Uint8Array, options: IPCReadLimits = {}): {
   schema: Schema; batches: Iterable<IPCBatchLayout>;
 } {
   const limits = readLimits(options);
+  if (limits.columns) throw new TypeError('Raw IPC layouts require all columns');
   if (hasMagic(bytes, 0)) {
     const { info, dictionaries, records, block } = fileBlocks(bytes, limits);
     check(!dictionaries.length && !info.dictionaries.size, 'expected dictionary-free file');

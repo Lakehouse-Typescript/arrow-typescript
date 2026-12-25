@@ -8,11 +8,41 @@ import { equal, field, numericArrays, offsetWidth, physical, schema, type Field,
 import { RecordBatch } from './table.js';
 import { Vector, vectorFromArray } from './vector.js';
 
+const empty = new Uint8Array();
+const discard = { schema: schema([]), slots: [-1] };
 type SchemaInfo = ReturnType<typeof decodeSchema>;
 
 function readCount(value: bigint) {
   check(value >= 0n && value <= 0x7fffffffn, 'record count outside int32 range');
   return Number(value);
+}
+
+// Node and buffer descriptors follow physical schema order, even when the
+// caller requests columns in a different order. Plan this once per schema.
+function project(info: SchemaInfo, names: readonly string[]) {
+  const fields = info.schema.fields;
+  const positions = new Map(fields.map((f, i) => [f.name, i]));
+  const slots = new Int32Array(fields.length).fill(-1);
+  const dictionaries = new Set<bigint>();
+  function include(field: Field) {
+    const dictionary = info.dictionaries.get(field);
+    if (dictionary) dictionaries.add(dictionary.id);
+    const type = field.type;
+    if (typeof type === 'object') {
+      if ('child' in type) include(type.child);
+      else if ('fields' in type) type.fields.forEach(include);
+    }
+  }
+  const selected = names.map((name, slot) => {
+    const index = positions.get(name);
+    if (index === undefined) throw new RangeError('Unknown column: ' + name);
+    if (slots[index] !== -1) throw new TypeError('Duplicate field: ' + name);
+    slots[index] = slot;
+    const field = fields[index]!;
+    if (info.dictionaries.size) include(field);
+    return field;
+  });
+  return { schema: schema(selected, info.schema.metadata), slots, dictionaries, skippedBases: new Set<bigint>() };
 }
 
 export class BatchReader {
@@ -22,11 +52,13 @@ export class BatchReader {
 
   private readonly info: SchemaInfo;
   private readonly maxDecodedBytes: number;
+  private readonly projection?: ReturnType<typeof project>;
 
-  constructor(info: SchemaInfo, maxDecodedBytes: number) {
+  constructor(info: SchemaInfo, maxDecodedBytes: number, columns?: readonly string[]) {
     this.info = info;
     this.maxDecodedBytes = maxDecodedBytes;
-    this.schema = info.schema;
+    if (columns) this.projection = project(info, columns);
+    this.schema = this.projection?.schema ?? info.schema;
   }
 
   dictionary(header: Meta, body: Uint8Array) {
@@ -35,7 +67,13 @@ export class BatchReader {
     const entry = entries[0];
     check(entry && entries.every(d => equal(d.type, entry.type)), 'unknown or conflicting dictionary');
     const s = schema([field('values', entry.type)]);
-    const values = this.batch(header.table(1), body, {}, s).columns[0]!;
+    if (this.projection && !this.projection.dictionaries.has(id)) {
+      check(!header.byte(2) || this.projection.skippedBases.has(id), 'dictionary delta without base');
+      this.decode(header.table(1), body, {}, s, discard);
+      this.projection.skippedBases.add(id);
+      return;
+    }
+    const values = this.decode(header.table(1), body, {}, s).columns[0]!;
     if (header.byte(2)) {
       const previous = this.values.get(id);
       check(previous, 'dictionary delta without base');
@@ -59,7 +97,14 @@ export class BatchReader {
     }
   }
 
-  batch(header: Meta, body: Uint8Array, metadata: Metadata, s = this.schema): RecordBatch {
+  batch(header: Meta, body: Uint8Array, metadata: Metadata): RecordBatch {
+    return this.decode(header, body, metadata, this.info.schema, this.projection);
+  }
+
+  private decode(
+    header: Meta, body: Uint8Array, metadata: Metadata, source: Schema,
+    projection?: { schema: Schema; slots: ArrayLike<number> },
+  ): RecordBatch {
     let compression: Compression | undefined;
     if (header.slot(3)) {
       const codec = header.table(3);
@@ -70,20 +115,25 @@ export class BatchReader {
     const rows = readCount(header.long(0));
     const nodes = header.vector(1, 16), buffers = header.vector(2, 16);
     let node = 0, buffer = 0;
-    function nextBuffer(minimum: number): Uint8Array {
+    function nextBuffer(minimum: number, skip = false): Uint8Array {
       check(buffer < buffers.length, 'missing buffer');
       const p = buffers.start + (buffer++) * 16;
       const offset = size(header.data.getBigInt64(p, true));
       const length = size(header.data.getBigInt64(p + 8, true));
       check(offset + length <= body.length, 'buffer bounds');
-      const source = body.subarray(offset, offset + length);
-      const decoded = compression ? decompress(source, compression, remaining) : source;
+      if (skip) {
+        // Check the descriptor without touching the encoded payload.
+        check(length >= (compression && length ? 8 : minimum), 'buffer bounds');
+        return empty;
+      }
+      const bytes = body.subarray(offset, offset + length);
+      const decoded = compression ? decompress(bytes, compression, remaining) : bytes;
       check(decoded.length >= minimum, 'buffer bounds');
       remaining -= decoded.length;
       check(remaining >= 0, 'decoded buffer limit');
       return decoded;
     }
-    const read = (f: Field, expected?: number): Vector => {
+    const read = (f: Field, expected?: number, skip = false): Vector | undefined => {
       check(node < nodes.length, 'missing field node');
       const p = nodes.start + (node++) * 16;
       const length = readCount(header.data.getBigInt64(p, true));
@@ -92,18 +142,25 @@ export class BatchReader {
       check(nullCount <= length, 'null count exceeds length');
       const dictionary = this.info.dictionaries.get(f);
       const type = dictionary?.indices ?? f.type;
+      if (skip && dictionary && nullCount !== length) {
+        check(this.projection?.skippedBases.has(dictionary.id) || this.values.has(dictionary.id), 'missing dictionary');
+      }
       const data: Uint8Array[] = [];
       const children: Vector[] = [];
       if (type === 'null') {
         check(nullCount === length, 'null vector count');
       } else if (typeof type === 'object' && 'typeIds' in type) {
         check(!nullCount, 'union validity');
-        const ids = nextBuffer(length);
+        const ids = nextBuffer(length, skip);
         data.push(ids);
         const dense = type.kind === 'denseUnion';
-        if (dense) data.push(nextBuffer(length * 4));
+        if (dense) data.push(nextBuffer(length * 4, skip));
+        if (skip) {
+          for (const child of type.fields) read(child, dense ? undefined : length, true);
+          return;
+        }
         const offsets = dense ? view(data[1]!) : undefined;
-        for (const child of type.fields) children.push(read(child, dense ? undefined : length));
+        for (const child of type.fields) children.push(read(child, dense ? undefined : length)!);
         for (let i = 0; i < length; ++i) {
           const child = children[type.typeIds.indexOf(ids[i]!)];
           const pos = offsets ? offsets.getInt32(i * 4, true) : i;
@@ -111,19 +168,24 @@ export class BatchReader {
         }
       } else {
         const bitmapSize = Math.ceil(length / 8);
-        const validity = nextBuffer(nullCount ? bitmapSize : 0);
+        const validity = nextBuffer(nullCount ? bitmapSize : 0, skip);
         if (validity.length) {
           check(validity.length >= bitmapSize, 'short validity bitmap');
           check(length - countValid(validity, 0, length) === nullCount, 'inconsistent validity bitmap');
         }
         data.push(validity);
         const numeric = physical(type);
-        if (numeric) data.push(nextBuffer(length * numericArrays[numeric].BYTES_PER_ELEMENT));
-        else if (type === 'float16') data.push(nextBuffer(length * 2));
-        else if (type === 'bool') data.push(nextBuffer(bitmapSize));
+        if (numeric) data.push(nextBuffer(length * numericArrays[numeric].BYTES_PER_ELEMENT, skip));
+        else if (type === 'float16') data.push(nextBuffer(length * 2, skip));
+        else if (type === 'bool') data.push(nextBuffer(bitmapSize, skip));
         else if (offsetWidth(type)) {
           const width = offsetWidth(type);
-          const offsets = nextBuffer(length ? width * (length + 1) : 0);
+          const offsets = nextBuffer(length ? width * (length + 1) : 0, skip);
+          if (skip) {
+            if (typeof type === 'object' && 'child' in type) read(type.child, undefined, true);
+            else nextBuffer(0, true);
+            return;
+          }
           const bytes = !length && !offsets.length ? new Uint8Array(width) : offsets;
           data.push(bytes);
           const positions = view(bytes);
@@ -142,27 +204,40 @@ export class BatchReader {
             }
           }
           if (typeof type === 'object' && 'child' in type) {
-            const child = read(type.child);
+            const child = read(type.child)!;
             check(last <= child.length, 'list offset exceeds child length');
             if (type.kind === 'map') check(!child.nullCount && !child.children[0]!.nullCount, 'null map entry or key');
             children.push(child);
           } else data.push(nextBuffer(last));
         } else if (typeof type === 'object') {
-          if (type.kind === 'struct') children.push(...type.fields.map(child => read(child, length)));
-          else if (type.kind === 'fixedSizeList') children.push(read(type.child, length * type.size));
-          else if (type.kind === 'decimal') data.push(nextBuffer(length * type.bitWidth / 8));
-          else if (type.kind === 'fixedSizeBinary') data.push(nextBuffer(length * type.byteWidth));
+          if (type.kind === 'struct') {
+            for (const field of type.fields) {
+              const child = read(field, length, skip);
+              if (child) children.push(child);
+            }
+          } else if (type.kind === 'fixedSizeList') {
+            const child = read(type.child, length * type.size, skip);
+            if (child) children.push(child);
+          } else if (type.kind === 'decimal') data.push(nextBuffer(length * type.bitWidth / 8, skip));
+          else if (type.kind === 'fixedSizeBinary') data.push(nextBuffer(length * type.byteWidth, skip));
           else throw new TypeError('Unsupported Arrow buffer layout');
         }
       }
+      if (skip) return;
       const result = new Vector(type, { length, nullCount, buffers: data, children });
       if (!dictionary) return result;
       const values = this.values.get(dictionary.id);
       check(values || nullCount === length, 'missing dictionary');
       return new DictionaryVector(result, values ?? vectorFromArray([], f.type));
     };
-    const columns = s.fields.map(f => read(f, rows));
+    const output = projection?.schema ?? source;
+    const columns = new Array<Vector>(output.fields.length);
+    for (let i = 0; i < source.fields.length; i++) {
+      const slot = projection ? projection.slots[i]! : i;
+      const column = read(source.fields[i]!, rows, slot < 0);
+      if (column) columns[slot] = column;
+    }
     check(node === nodes.length && buffer === buffers.length, 'unexpected field nodes or buffers');
-    return new RecordBatch(s, columns, rows, metadata);
+    return new RecordBatch(output, columns, rows, metadata);
   }
 }

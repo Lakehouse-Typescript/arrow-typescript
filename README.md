@@ -93,6 +93,31 @@ Its `dictionaryColumns` option enables incremental dictionaries.
 `numRecordBatches` and `readBatch(index)` for selective reads from in-memory
 file bytes. Each call decodes the requested batch. `tableFromIPC` reads all batches.
 
+## Read selected columns
+
+Pass `columns` to `tableFromIPC`, `openIPCFile`, `readIPCStream`, or
+`createIPCMessageReader` to decode just the top-level fields you need.
+The output follows the requested order and keeps field, schema, batch, and
+file metadata. Use unique field names from the source schema. Each selected
+nested field includes its full subtree.
+
+```ts
+import { tableFromArrays, tableFromIPC, tableToIPC } from 'arrow-typescript';
+
+const data = tableFromArrays({ id: Int32Array.of(1, 2), notes: ['a', 'b'], city: ['Rome', 'Berlin'] });
+const bytes = tableToIPC(data, 'stream', { compression: 'lz4' });
+const result = tableFromIPC(bytes, { columns: ['city', 'id'] });
+console.log(result.get(0)); // { city: 'Rome', id: 1 }
+console.log(tableFromIPC(bytes, { columns: [] }).numRows); // 2
+```
+
+Projection skips decompression, value checks, and dictionary construction for
+unused columns. The reader checks message framing, field lengths, and buffer
+ranges across the batch. Use the default full read to validate every column.
+The encoded body limit applies to the entire message. The decoded byte limit
+applies to the buffers read in each record or dictionary batch. Streaming
+still transfers the entire encoded message.
+
 ## Stream record batches
 
 `tableToIPC(table)` produces an IPC stream by default. `tableFromIPC` accepts

@@ -26,6 +26,10 @@ table = pa.Table.from_arrays([
 d1 = pa.DictionaryArray.from_arrays(pa.array([0, None, 1], pa.int8()), ["a", "b"])
 d2 = pa.DictionaryArray.from_arrays(pa.array([1, 2], pa.int8()), ["a", "b", "c"])
 dictionaries = pa.table({"label": pa.chunked_array([d1, d2])})
+nested = pa.table({
+    "details": pa.StructArray.from_arrays([d1], names=["label"]),
+    "id": pa.array([10, 20, 30], pa.int32()),
+})
 for fmt in ["file", "stream"]:
     open_reader = getattr(pa.ipc, "open_" + fmt)
     open_writer = getattr(pa.ipc, "new_" + fmt)
@@ -40,6 +44,8 @@ for fmt in ["file", "stream"]:
         assert labels.to_pylist() == ["a", None, "b", "b", "c"]
     with open_writer(str(root / ("py." + fmt)), schema) as writer:
         writer.write_table(table, max_chunksize=2)
+    with open_writer(str(root / ("nested." + fmt)), nested.schema) as writer:
+        writer.write_table(nested)
     options = pa.ipc.IpcWriteOptions(emit_dictionary_deltas=True)
     with open_writer(str(root / ("dict." + fmt)), dictionaries.schema, options=options) as writer:
         writer.write_table(dictionaries)

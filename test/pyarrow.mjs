@@ -61,6 +61,15 @@ try {
     assert.deepEqual(result.schema, s);
     assert.deepEqual(result.toArray(), rows);
     assert.deepEqual(result.batches.map(b => b.numRows), [2, 1]);
+    const projection = ['medium', 'tags', 'at', 'id'];
+    const subset = tableFromIPC(readFileSync(join(dir, 'py.' + format)), { columns: projection });
+    assert.deepEqual(subset.schema, result.select(projection).schema);
+    assert.deepEqual(subset.toArray(), result.select(projection).toArray());
+    const nested = readFileSync(join(dir, 'nested.' + format));
+    assert.deepEqual(tableFromIPC(nested, { columns: ['details'] }).getChild('details').toArray(),
+      [{ label: 'a' }, { label: null }, { label: 'b' }]);
+    assert.deepEqual(tableFromIPC(nested, { columns: ['id'], maxDecodedBytes: 12 }).getChild('id').toArray(),
+      [10, 20, 30]);
     const dict = tableFromIPC(readFileSync(join(dir, 'dict.' + format)));
     assert.deepEqual(dict.getChild('label').toArray(), ['a', null, 'b', 'b', 'c']);
   }

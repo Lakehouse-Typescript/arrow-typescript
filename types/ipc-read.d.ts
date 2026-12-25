@@ -1,4 +1,4 @@
-import { type IPCReadOptions } from './ipc-options.js';
+import { type IPCReadLimits, type IPCReadOptions } from './ipc-options.js';
 import type { Schema, Metadata } from './schema.js';
 import { RecordBatch, Table } from './table.js';
 export interface IPCFile {
@@ -30,7 +30,7 @@ export interface IPCBatchLayout {
     readonly compression?: 'lz4' | 'zstd';
 }
 /** Inspect dictionary-free IPC for consumers with their own asynchronous buffer codecs. */
-export declare function inspectIPCBatches(bytes: Uint8Array, options?: IPCReadOptions): {
+export declare function inspectIPCBatches(bytes: Uint8Array, options?: IPCReadLimits): {
     schema: Schema;
     batches: Iterable<IPCBatchLayout>;
 };

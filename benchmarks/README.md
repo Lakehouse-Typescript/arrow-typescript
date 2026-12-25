@@ -1,7 +1,7 @@
 # Benchmarks
 
 The [60 weighted workflows](WORKFLOWS.md) describe the broader performance
-priorities. These two local suites measure 17 of them. Reference packages live
+priorities. These three local suites cover 18 of them. Reference packages live
 outside this project. The default build and tests use Node.js alone.
 
 ## Run locally
@@ -34,7 +34,38 @@ is 11 measured rounds. Short operations repeat within a round. Each sample
 checks a result against the other implementations. Full input comparisons
 and verification of serialized data run outside the timer.
 
-## Local results
+## Reading two of 24 columns
+
+Run `RUNS=21 npm run bench:projection` with Node.js alone to compare
+`tableFromIPC(bytes).select(columns)` and `tableFromIPC(bytes, { columns })`
+in the current checkout. To reproduce the comparison with the previous reader,
+use a separate build for the full read.
+
+```sh
+base=$(mktemp -d)
+git archive e237f84 | tar -x -C "$base"
+(cd "$base" && npm run build)
+ARROW_BASELINE="$base/dist/index.js" RUNS=21 npm run bench:projection
+```
+
+Four batches contain 65,536 rows in total. Each batch has an Int32 ID,
+22 nullable UTF-8 columns and a Float64 amount. Both paths return amount
+and ID in that order. The benchmark builds the stream in memory and checks
+every selected value before timing reads. Each timed read samples both fields
+in every batch. The table shows medians from 21 rounds on a shared Linux
+machine with Node.js 24.16.0.
+
+| Stream | Full read then select (ms) | Projected read (ms) | Speedup |
+| --- | ---: | ---: | ---: |
+| Plain | 8.508 | 0.886 | 9.6× |
+| LZ4 | 186.286 | 11.316 | 16.5× |
+| Zstd | 51.338 | 2.304 | 22.3× |
+
+These ratios describe this wide input. The savings depend on the physical
+types, compression and fraction of the batch selected. File I/O, network
+transfer and Parquet scanning are separate costs.
+
+## Earlier Iceberg and column results
 
 Node.js 24.16.0 on Linux, Intel Core i9-12900HK, Apache Arrow JS 21.2.0,
 iceberg-typescript `accff92b`, arrow-typescript `3ab315b`, baseline `3ad5bf2`.
