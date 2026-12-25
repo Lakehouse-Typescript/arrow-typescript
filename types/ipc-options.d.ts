@@ -1,0 +1,13 @@
+export type Compression = 'lz4' | 'zstd';
+export interface IPCWriteOptions {
+    compression?: Compression;
+}
+export interface IPCReadOptions {
+    /** Limit for one message header or file footer. */
+    maxMetadataBytes?: number;
+    /** Limit for the encoded body of one record or dictionary batch. */
+    maxBodyBytes?: number;
+    /** Limit for the sum of decoded buffer lengths in one batch. */
+    maxDecodedBytes?: number;
+}
+export declare function readLimits(options: IPCReadOptions): Required<IPCReadOptions>;

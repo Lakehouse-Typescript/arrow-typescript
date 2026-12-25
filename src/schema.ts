@@ -1,0 +1,176 @@
+export const numericArrays = {
+  int8: Int8Array, uint8: Uint8Array, int16: Int16Array, uint16: Uint16Array,
+  int32: Int32Array, uint32: Uint32Array, int64: BigInt64Array, uint64: BigUint64Array,
+  float32: Float32Array, float64: Float64Array,
+} as const;
+
+export type NumericType = keyof typeof numericArrays;
+export type TypedArray = Int8Array | Uint8Array | Int16Array | Uint16Array | Int32Array | Uint32Array
+  | Float32Array | Float64Array | BigInt64Array | BigUint64Array;
+export type Primitive = NumericType | 'float16' | 'largeBinary' | 'largeUtf8' | 'null' | 'bool' | 'utf8' | 'binary' | 'date32' | 'date64';
+export type TimeUnit = 's' | 'ms' | 'us' | 'ns';
+export type DataType = Primitive
+  | { readonly kind: 'timestamp'; readonly unit: TimeUnit; readonly timezone?: string }
+  | { readonly kind: 'time'; readonly unit: TimeUnit }
+  | { readonly kind: 'duration'; readonly unit: TimeUnit }
+  | { readonly kind: 'decimal'; readonly precision: number; readonly scale: number; readonly bitWidth: 32 | 64 | 128 | 256 }
+  | { readonly kind: 'fixedSizeBinary'; readonly byteWidth: number }
+  | { readonly kind: 'list' | 'largeList'; readonly child: Field }
+  | { readonly kind: 'fixedSizeList'; readonly child: Field; readonly size: number }
+  | { readonly kind: 'map'; readonly child: Field; readonly keysSorted: boolean }
+  | { readonly kind: 'struct'; readonly fields: readonly Field[] };
+
+export type ValueOf<T extends DataType> =
+  T extends 'null' ? null :
+  T extends 'bool' ? boolean :
+  T extends 'utf8' | 'largeUtf8' ? string :
+  T extends 'binary' | 'largeBinary' | { kind: 'fixedSizeBinary' } ? Uint8Array :
+  T extends 'int64' | 'uint64' | 'date64' | { kind: 'timestamp' | 'duration' | 'decimal' } ? bigint :
+  T extends { kind: 'time'; unit: infer U } ? U extends 's' | 'ms' ? number : bigint :
+  T extends { kind: 'map' } ? readonly (readonly [unknown, unknown])[] :
+  T extends { kind: 'list' | 'largeList' | 'fixedSizeList'; child: Field<infer C> } ?
+    DataType extends C ? readonly unknown[] : readonly (ValueOf<C> | null)[] :
+  T extends { kind: 'struct' } ? Record<string, unknown> : number;
+
+export type Metadata = Readonly<Record<string, string>>;
+export interface Field<T extends DataType = DataType> {
+  readonly name: string;
+  readonly type: T;
+  readonly nullable: boolean;
+  readonly metadata: Metadata;
+}
+export interface Schema {
+  readonly fields: readonly Field[];
+  readonly metadata: Metadata;
+}
+
+export function checkMetadata(metadata: Metadata): void {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata) ||
+      (Object.getPrototypeOf(metadata) !== Object.prototype && Object.getPrototypeOf(metadata) !== null) ||
+      Object.values(metadata).some(value => typeof value !== 'string')) {
+    throw new TypeError('Arrow metadata must be a string record');
+  }
+}
+
+function validateField(f: Field) {
+  if (typeof f.name !== 'string' || typeof f.nullable !== 'boolean') throw new TypeError('Invalid Arrow field');
+  checkMetadata(f.metadata);
+  validateType(f.type);
+}
+
+export function field<const T extends DataType>(
+  name: string, type: T, nullable = true, metadata: Metadata = {},
+): Field<T> {
+  const result = { name, type, nullable, metadata };
+  validateField(result);
+  return result;
+}
+
+export function schema(fields: readonly Field[], metadata: Metadata = {}): Schema {
+  checkMetadata(metadata);
+  const names = new Set<string>();
+  for (const f of fields) {
+    if (names.has(f.name)) throw new TypeError('Duplicate field: ' + f.name);
+    names.add(f.name);
+    validateField(f);
+  }
+  return { fields: [...fields], metadata };
+}
+
+export function timestamp<const U extends TimeUnit>(unit: U, timezone?: string): {
+  readonly kind: 'timestamp'; readonly unit: U; readonly timezone?: string;
+} {
+  if (!units.includes(unit) || (timezone !== undefined && typeof timezone !== 'string')) throw new TypeError('Invalid timestamp');
+  return { kind: 'timestamp', unit, ...(timezone === undefined ? {} : { timezone }) } as const;
+}
+export function decimal(precision: number, scale = 0, bitWidth: 32 | 64 | 128 | 256 = 128) {
+  const type = { kind: 'decimal', precision, scale, bitWidth } as const;
+  validateType(type);
+  return type;
+}
+export function list<const T extends DataType>(type: T, nullable = true) {
+  return { kind: 'list', child: field('item', type, nullable) } as const;
+}
+export function largeList<const T extends DataType>(type: T, nullable = true) {
+  return { kind: 'largeList', child: field('item', type, nullable) } as const;
+}
+export function fixedSizeList<const T extends DataType>(type: T, size: number, nullable = true) {
+  const result = { kind: 'fixedSizeList', child: field('item', type, nullable), size } as const;
+  validateType(result);
+  return result;
+}
+export function mapType(key: DataType, value: DataType, keysSorted = false) {
+  const entries = struct([field('key', key, false), field('value', value)]);
+  return { kind: 'map', child: field('entries', entries, false), keysSorted } as const;
+}
+export function struct(fields: readonly Field[]) {
+  return { kind: 'struct', fields: schema(fields).fields } as const;
+}
+
+export const units = ['s', 'ms', 'us', 'ns'] as const;
+
+export function offsetWidth(type: DataType): 0 | 4 | 8 {
+  if (typeof type === 'string') {
+    if (type === 'largeBinary' || type === 'largeUtf8') return 8;
+    return type === 'binary' || type === 'utf8' ? 4 : 0;
+  }
+  if (type.kind === 'largeList') return 8;
+  return type.kind === 'list' || type.kind === 'map' ? 4 : 0;
+}
+
+export function validateType(type: DataType): void {
+  if (typeof type === 'string') {
+    if (Object.hasOwn(numericArrays, type) || ['null', 'bool', 'float16', 'utf8', 'binary', 'largeUtf8', 'largeBinary', 'date32', 'date64'].includes(type)) return;
+  } else if (type) {
+    switch (type.kind) {
+      case 'list': case 'largeList': validateField(type.child); return;
+      case 'fixedSizeList':
+        if (!Number.isInteger(type.size) || type.size < 0 || type.size > 0x7fffffff) throw new RangeError('Invalid list size');
+        validateField(type.child);
+        return;
+      case 'map': {
+        const entry = type.child.type;
+        if (type.child.nullable || typeof entry !== 'object' || entry.kind !== 'struct' ||
+            entry.fields.length !== 2 || entry.fields[0]!.nullable) throw new TypeError('Invalid Arrow map entries');
+        if (typeof type.keysSorted !== 'boolean') throw new TypeError('Invalid map ordering flag');
+        validateField(type.child);
+        return;
+      }
+      case 'struct': schema(type.fields); return;
+      case 'decimal':
+        if (![32, 64, 128, 256].includes(type.bitWidth) || !Number.isInteger(type.precision) ||
+            type.precision < 1 || type.precision > ({ 32: 9, 64: 18, 128: 38, 256: 76 }[type.bitWidth]) ||
+            !Number.isInteger(type.scale) || (type.scale | 0) !== type.scale) throw new RangeError('Invalid Arrow decimal');
+        return;
+      case 'fixedSizeBinary':
+        if (!Number.isInteger(type.byteWidth) || type.byteWidth < 1 || type.byteWidth > 0x7fffffff) {
+          throw new RangeError('Invalid binary byte width');
+        }
+        return;
+      case 'timestamp': case 'time': case 'duration':
+        if (type.kind === 'timestamp' && type.timezone !== undefined && typeof type.timezone !== 'string') throw new TypeError('Invalid timezone');
+        if (!units.includes(type.unit)) throw new TypeError('Invalid time unit');
+        return;
+    }
+  }
+  throw new TypeError('Unsupported Arrow data type: ' + String(type));
+}
+
+// Object key order carries no meaning for metadata. Array order defines the schema.
+export function equal(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(k =>
+    Object.hasOwn(b, k) && equal(Reflect.get(a, k), Reflect.get(b, k)));
+}
+
+export function physical(type: DataType): NumericType | undefined {
+  if (typeof type === 'string') {
+    if (type === 'date32') return 'int32';
+    if (type === 'date64') return 'int64';
+    return Object.hasOwn(numericArrays, type) ? type as NumericType : undefined;
+  }
+  if (type.kind === 'time') return type.unit === 'ms' || type.unit === 's' ? 'int32' : 'int64';
+  if (type.kind === 'timestamp' || type.kind === 'duration') return 'int64';
+}

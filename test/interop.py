@@ -1,0 +1,60 @@
+from decimal import Decimal
+from pathlib import Path
+import sys
+import pyarrow as pa
+
+root = Path(sys.argv[1])
+schema = pa.schema([
+    pa.field("id", pa.uint64(), nullable=False, metadata={"source": "primary"}),
+    ("text", pa.string()), ("ok", pa.bool_()), ("payload", pa.binary()),
+    ("tags", pa.list_(pa.int16())), ("info", pa.struct([("x", pa.float64())])),
+    ("price", pa.decimal128(20, 2)), ("at", pa.timestamp("ns", "UTC")),
+    ("day", pa.date32()), ("token", pa.binary(2)), ("elapsed", pa.duration("us")), ("empty", pa.null()),
+    ("half", pa.float16()), ("wide", pa.large_string()), ("largeBytes", pa.large_binary()),
+    ("children", pa.large_list(pa.uint8())), ("pair", pa.list_(pa.int32(), 2)),
+    ("pairs", pa.map_(pa.string(), pa.int32())), ("small", pa.decimal32(9, 2)), ("medium", pa.decimal64(18, 0)),
+], metadata={"owner": "test"})
+table = pa.Table.from_arrays([
+    [2**64 - 1, 0, 42], ["東京🌲", None, ""], [False, None, True], [b"\xff\x00", None, b""],
+    [[1, None, -2], None, []], [{"x": 1.25}, None, {"x": None}],
+    [Decimal("-123456789012345678.90"), None, Decimal(0)], [1234567890123456789, None, -1],
+    [-2, None, 0], [b"\x01\x02", None, b"\x00\x00"], [-100, None, 0], [None] * 3,
+    [-1.25, None, 65504.0], ["🙂", None, ""], [bytes([0, 253]), None, b""],
+    [[1, None, 255], None, []], [[None, 7], None, [1, 2]], [[("a", 1), ("a", None)], None, []],
+    [Decimal("-1.23"), None, Decimal(0)], [Decimal("999999999999999999"), None, Decimal(-1)],
+], schema=schema)
+d1 = pa.DictionaryArray.from_arrays(pa.array([0, None, 1], pa.int8()), ["a", "b"])
+d2 = pa.DictionaryArray.from_arrays(pa.array([1, 2], pa.int8()), ["a", "b", "c"])
+dictionaries = pa.table({"label": pa.chunked_array([d1, d2])})
+for fmt in ["file", "stream"]:
+    open_reader = getattr(pa.ipc, "open_" + fmt)
+    open_writer = getattr(pa.ipc, "new_" + fmt)
+    with open_reader(str(root / ("ts." + fmt))) as reader:
+        actual = reader.read_all()
+        assert actual.schema.equals(schema, check_metadata=True), actual.schema
+        assert actual.equals(table), actual
+        assert [batch.num_rows for batch in actual.to_batches()] == [2, 1]
+    with open_writer(str(root / ("py." + fmt)), schema) as writer:
+        writer.write_table(table, max_chunksize=2)
+    options = pa.ipc.IpcWriteOptions(emit_dictionary_deltas=True)
+    with open_writer(str(root / ("dict." + fmt)), dictionaries.schema, options=options) as writer:
+        writer.write_table(dictionaries)
+
+compressed = pa.table({"repeated": pa.array([42] * 80000, pa.int32()), "tiny": pa.array([None] * 80000, pa.bool_())})
+for codec in ["lz4", "zstd"]:
+    for fmt in ["file", "stream"]:
+        name = codec + "." + fmt
+        open_reader = getattr(pa.ipc, "open_" + fmt)
+        open_writer = getattr(pa.ipc, "new_" + fmt)
+        with open_reader(str(root / ("ts." + name))) as reader:
+            if fmt == "file":
+                assert reader.metadata == {b"file": b"custom"}
+                result = reader.get_batch_with_custom_metadata(0)
+            else:
+                result = reader.read_next_batch_with_custom_metadata()
+            assert dict(result.custom_metadata) == {b"batch": b"custom"}
+            assert result.batch.equals(compressed.to_batches()[0])
+        options = pa.ipc.IpcWriteOptions(compression=codec)
+        kwargs = {"metadata": {"file": "custom"}} if fmt == "file" else {}
+        with open_writer(str(root / ("py." + name)), compressed.schema, options=options, **kwargs) as writer:
+            writer.write_batch(compressed.to_batches()[0], custom_metadata={"batch": "custom"})

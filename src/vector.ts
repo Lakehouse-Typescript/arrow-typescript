@@ -1,0 +1,454 @@
+import { halfBits, halfNumber } from './float16.js';
+import {
+  equal, field, list, numericArrays, offsetWidth, physical, struct, validateType,
+  type DataType, type NumericType, type TypedArray, type ValueOf,
+} from './schema.js';
+
+export type Values = readonly unknown[] | TypedArray;
+type InferredType<A extends Values> =
+  A extends TypedArray ? { [K in NumericType]: A[typeof Symbol.toStringTag] extends InstanceType<(typeof numericArrays)[K]>[typeof Symbol.toStringTag] ? K : never }[NumericType] :
+  A extends readonly (null | undefined)[] ? 'null' :
+  A extends readonly (number | null | undefined)[] ? 'float64' :
+  A extends readonly (bigint | null | undefined)[] ? 'int64' :
+  A extends readonly (boolean | null | undefined)[] ? 'bool' :
+  A extends readonly (string | null | undefined)[] ? 'utf8' :
+  A extends readonly (Uint8Array | null | undefined)[] ? 'binary' : DataType;
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const empty = new Uint8Array();
+const bit = (bytes: Uint8Array, i: number) => !!(bytes[i >> 3]! & (1 << (i & 7)));
+function setBit(bytes: Uint8Array, i: number) {
+  const index = i >> 3;
+  bytes[index] = bytes[index]! | (1 << (i & 7));
+}
+
+export function bytesOf(array: ArrayBufferView): Uint8Array {
+  return new Uint8Array(array.buffer, array.byteOffset, array.byteLength);
+}
+
+function infer(values: Values): DataType {
+  for (const [type, Ctor] of Object.entries(numericArrays)) {
+    if (values instanceof Ctor) return type as NumericType;
+  }
+  const sample = (values as readonly unknown[]).find(v => v != null);
+  if (sample == null) return 'null';
+  if (typeof sample === 'boolean') return 'bool';
+  if (typeof sample === 'string') return 'utf8';
+  if (typeof sample === 'bigint') return 'int64';
+  if (typeof sample === 'number') return 'float64';
+  if (sample instanceof Uint8Array) return 'binary';
+  const rows = values as readonly unknown[];
+  if (Array.isArray(sample)) return list(infer(rows.flatMap(row => Array.isArray(row) ? row : [])));
+  if (isRow(sample)) {
+    const keys = new Set(rows.flatMap(row => isRow(row) ? Object.keys(row) : []));
+    return struct([...keys].map(name => field(name, infer(rows.map(row => property(row, name))))));
+  }
+  throw new TypeError('Cannot infer Arrow type for value');
+}
+
+export function property(row: unknown, name: string): unknown {
+  return isRow(row) && Object.hasOwn(row, name) ? row[name] : null;
+}
+export function isRow(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' &&
+    (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+}
+
+function numericValues(type: NumericType, values: Values): TypedArray {
+  const Ctor = numericArrays[type];
+  if (values instanceof Ctor) return values;
+  const data = new Ctor(values.length);
+  for (let i = 0; i < values.length; ++i) {
+    const value = values[i];
+    if (value == null) continue;
+    if (type === 'int64' || type === 'uint64') {
+      if (typeof value !== 'bigint') throw new TypeError('Expected bigint for ' + type);
+      data[i] = value;
+    } else {
+      if (typeof value !== 'number') throw new TypeError('Expected number for ' + type);
+      data[i] = value;
+    }
+    if (!type.startsWith('float') && data[i] !== value) throw new RangeError('Value out of range for ' + type);
+  }
+  return data;
+}
+
+function offsetsFor(lengths: readonly number[], width: number): Int32Array | BigInt64Array {
+  const offsets = width === 8 ? new BigInt64Array(lengths.length + 1) : new Int32Array(lengths.length + 1);
+  let total = 0;
+  for (let i = 0; i < lengths.length; ++i) {
+    total += lengths[i]!;
+    if (!Number.isSafeInteger(total) || (width !== 8 && total > 0x7fffffff)) throw new RangeError('Arrow offset exceeds range');
+    offsets[i + 1] = width === 8 ? BigInt(total) : total;
+  }
+  return offsets;
+}
+
+function build(type: DataType, values: Values): Layout {
+  const length = values.length;
+  if (type === 'null') {
+    for (const v of values) if (v != null) throw new TypeError('Expected null');
+    return { length, nullCount: length, buffers: [], children: [] };
+  }
+  let nullCount = 0;
+  let valid = empty;
+  if (Array.isArray(values)) {
+    for (let i = 0; i < length; i++) if (values[i] == null) ++nullCount;
+    if (nullCount) {
+      valid = new Uint8Array(Math.ceil(length / 8));
+      for (let i = 0; i < length; i++) if (values[i] != null) setBit(valid, i);
+    }
+  }
+  const buffers: Uint8Array[] = [valid];
+  const children: Vector[] = [];
+  const numeric = physical(type);
+  if (numeric) {
+    buffers.push(bytesOf(numericValues(numeric, values)));
+  } else if (type === 'float16') {
+    const bits = new Uint16Array(length);
+    for (let i = 0; i < length; i++) {
+      const value = values[i];
+      if (value == null) continue;
+      if (typeof value !== 'number') throw new TypeError('Expected number for float16');
+      bits[i] = halfBits(value);
+    }
+    buffers.push(bytesOf(bits));
+  } else if (type === 'bool') {
+    const bits = new Uint8Array(Math.ceil(length / 8));
+    for (let i = 0; i < length; ++i) {
+      const value = values[i];
+      if (value != null && typeof value !== 'boolean') throw new TypeError('Expected boolean');
+      if (value) setBit(bits, i);
+    }
+    buffers.push(bits);
+  } else if (typeof type === 'string' && offsetWidth(type)) {
+    const parts = Array.from(values as readonly unknown[], value => {
+      if (value == null) return empty;
+      if ((type === 'utf8' || type === 'largeUtf8') && typeof value === 'string') return encoder.encode(value);
+      if ((type === 'binary' || type === 'largeBinary') && value instanceof Uint8Array) return value;
+      throw new TypeError('Expected ' + type);
+    });
+    const offsets = offsetsFor(parts.map(part => part.length), offsetWidth(type));
+    const data = new Uint8Array(Number(offsets[length]!));
+    parts.forEach((part, i) => data.set(part, Number(offsets[i])));
+    buffers.push(bytesOf(offsets), data);
+  } else if (typeof type === 'object') {
+    switch (type.kind) {
+      case 'list': case 'largeList': case 'fixedSizeList': case 'map': {
+        const items: unknown[] = [];
+        const sizes: number[] = [];
+        const entry = type.child.type;
+        for (const v of values) {
+          if (type.kind === 'map' && typeof entry === 'object' && entry.kind === 'struct') {
+            if (v != null && !(v instanceof Map) && !Array.isArray(v)) throw new TypeError('Expected Map or entry pairs');
+            const base = items.length;
+            for (const pair of v ?? []) {
+              if (!Array.isArray(pair) || pair.length !== 2 || pair[0] == null) throw new TypeError('Invalid map entry');
+              items.push({ [entry.fields[0]!.name]: pair[0], [entry.fields[1]!.name]: pair[1] });
+            }
+            sizes.push(items.length - base);
+          } else {
+            if (v != null && !Array.isArray(v)) throw new TypeError('Expected array for list');
+            if (type.kind === 'fixedSizeList') {
+              if (v != null && v.length !== type.size) throw new RangeError('Fixed-size list length mismatch');
+              if (type.size * length > 0x7fffffff) throw new RangeError('Fixed-size list child too large');
+              if (v == null) {
+                for (let k = 0; k < type.size; k++) items.push(null);
+                continue;
+              }
+            } else sizes.push(v?.length ?? 0);
+            if (v) for (const item of v) {
+              if (item == null && !type.child.nullable) throw new TypeError('Null in required list element');
+              items.push(item);
+            }
+          }
+        }
+        if (type.kind !== 'fixedSizeList') buffers.push(bytesOf(offsetsFor(sizes, offsetWidth(type))));
+        children.push(vectorFromArray(items, type.child.type));
+        break;
+      }
+      case 'struct':
+        for (const v of values) if (v != null && !isRow(v)) throw new TypeError('Expected object for struct');
+        for (const f of type.fields) {
+          const column = Array.from(values as readonly unknown[], row => {
+            const v = property(row, f.name);
+            if (row != null && v == null && !f.nullable) throw new TypeError('Null in required field ' + f.name);
+            return v;
+          });
+          children.push(vectorFromArray(column, f.type));
+        }
+        break;
+      case 'fixedSizeBinary': case 'decimal': {
+        const width = type.kind === 'decimal' ? type.bitWidth / 8 : type.byteWidth;
+        const bytes = new Uint8Array(length * width);
+        for (let i = 0; i < length; ++i) {
+          const value = values[i];
+          if (value == null) continue;
+          if (type.kind === 'fixedSizeBinary') {
+            if (!(value instanceof Uint8Array) || value.length !== width) throw new TypeError('Invalid fixed-size binary value');
+            bytes.set(value, i * width);
+          } else {
+            if (typeof value !== 'bigint') throw new TypeError('Expected unscaled bigint for decimal');
+            if ((value < 0n ? -value : value).toString().length > type.precision) throw new RangeError('Decimal exceeds precision');
+            let n = value;
+            for (let j = 0; j < width; ++j, n >>= 8n) bytes[i * width + j] = Number(n & 255n);
+          }
+        }
+        buffers.push(bytes);
+        break;
+      }
+    }
+  }
+  return { length, nullCount, buffers, children };
+}
+
+export interface Layout {
+  length: number;
+  nullCount: number;
+  buffers: readonly Uint8Array[];
+  children: readonly Vector[];
+}
+
+function aligned(bytes: Uint8Array, width: number) {
+  return bytes.byteOffset % width ? new Uint8Array(bytes) : bytes;
+}
+
+function bitmapRange(bytes: Uint8Array, offset: number, length: number) {
+  if (!length) return empty;
+  if (offset % 8 === 0 && length % 8 === 0) return bytes.subarray(offset / 8, (offset + length) / 8);
+  const result = new Uint8Array(Math.ceil(length / 8));
+  for (let i = 0; i < length; ++i) if (bit(bytes, offset + i)) setBit(result, i);
+  return result;
+}
+
+export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T> | null> {
+  readonly length: number;
+  readonly nullCount: number;
+  readonly buffers: readonly Uint8Array[];
+  readonly children: readonly Vector[];
+  private readonly numbers?: TypedArray;
+  private readonly offsets?: Int32Array | BigInt64Array;
+
+  readonly type: T;
+  readonly offset: number;
+  readonly isSlice: boolean;
+
+  /** @internal */
+  constructor(type: T, layout: Layout, offset = 0, isSlice = false) {
+    this.type = type;
+    this.offset = offset;
+    this.isSlice = isSlice;
+    this.length = layout.length;
+    this.nullCount = layout.nullCount;
+    this.buffers = layout.buffers;
+    this.children = layout.children;
+    const numeric = physical(type);
+    if (numeric) {
+      const Ctor: new (buffer: ArrayBufferLike, offset: number, length: number) => TypedArray = numericArrays[numeric];
+      const data = aligned(this.buffers[1]!, numericArrays[numeric].BYTES_PER_ELEMENT);
+      this.numbers = new Ctor(data.buffer, data.byteOffset, offset + this.length);
+    } else if (type === 'float16') {
+      const data = aligned(this.buffers[1]!, 2);
+      this.numbers = new Uint16Array(data.buffer, data.byteOffset, offset + this.length);
+    } else if (offsetWidth(type)) {
+      const width = offsetWidth(type);
+      const data = aligned(this.buffers[1]!, width);
+      const count = offset + this.length + 1;
+      this.offsets = width === 8 ? new BigInt64Array(data.buffer, data.byteOffset, count)
+        : new Int32Array(data.buffer, data.byteOffset, count);
+    }
+  }
+
+  isValid(index: number): boolean {
+    return Number.isInteger(index) && index >= 0 && index < this.length && this.type !== 'null' &&
+      (!this.nullCount || bit(this.buffers[0]!, this.offset + index));
+  }
+
+  get(index: number): ValueOf<T> | null {
+    if (!this.isValid(index)) return null;
+    return this.value(this.offset + index) as ValueOf<T>;
+  }
+
+  private value(i: number): unknown {
+    if (this.numbers) return this.type === 'float16' ? halfNumber(Number(this.numbers[i])) : this.numbers[i];
+    const type = this.type;
+    if (type === 'bool') return bit(this.buffers[1]!, i);
+    if (typeof type === 'object' && type.kind === 'fixedSizeList') {
+      return Array.from({ length: type.size }, (_, j) => this.children[0]!.get(i * type.size + j));
+    }
+    if (this.offsets) {
+      const start = Number(this.offsets[i]), end = Number(this.offsets[i + 1]);
+      if (typeof type === 'object') {
+        const items = [];
+        const child = this.children[0]!;
+        if (type.kind === 'map') {
+          for (let j = start; j < end; j++) items.push([child.children[0]!.get(j), child.children[1]!.get(j)]);
+        } else {
+          for (let j = start; j < end; j++) items.push(child.get(j));
+        }
+        return items;
+      }
+      const bytes = this.buffers[2]!.subarray(start, end);
+      return type === 'utf8' || type === 'largeUtf8' ? decoder.decode(bytes) : bytes;
+    }
+    if (typeof type === 'object') {
+      if (type.kind === 'struct') return Object.fromEntries(type.fields.map((f, k) => [f.name, this.children[k]!.get(i)]));
+      const data = this.buffers[1]!;
+      if (type.kind === 'fixedSizeBinary') return data.subarray(i * type.byteWidth, (i + 1) * type.byteWidth);
+      if (type.kind === 'decimal') {
+        const width = type.bitWidth / 8;
+        let value = 0n;
+        for (let j = width - 1; j >= 0; j--) value = (value << 8n) | BigInt(data[i * width + j]!);
+        return BigInt.asIntN(type.bitWidth, value);
+      }
+    }
+    throw new Error('Invalid Arrow layout');
+  }
+
+  slice(start = 0, end = this.length): Vector<T> {
+    const [first, last] = sliceBounds(this.length, start, end);
+    let nullCount = 0;
+    if (this.nullCount === this.length) nullCount = last - first;
+    else if (this.nullCount) for (let i = first; i < last; ++i) if (!this.isValid(i)) nullCount++;
+    return new Vector(this.type, {
+      length: last - first, nullCount, buffers: this.buffers, children: this.children,
+    }, this.offset + first, true);
+  }
+
+  private byteWidth(): number {
+    if (this.numbers) return this.numbers.BYTES_PER_ELEMENT;
+    if (typeof this.type === 'object') {
+      if (this.type.kind === 'decimal') return this.type.bitWidth / 8;
+      if (this.type.kind === 'fixedSizeBinary') return this.type.byteWidth;
+    }
+    throw new TypeError('Invalid fixed-width type');
+  }
+
+  /** Combine column buffers directly, including sliced chunks and offset-based child arrays. */
+  static concat<T extends DataType>(type: T, parts: readonly Vector<T>[]): Vector<T> {
+    let length = 0, nullCount = 0;
+    for (const part of parts) {
+      if (!equal(part.type, type)) throw new TypeError('Column type mismatch');
+      length += part.length;
+      nullCount += part.nullCount;
+    }
+    if (length > 0x7fffffff) throw new RangeError('Combined column exceeds int32 length');
+    if (parts.length === 0) return vectorFromArray([], type);
+    if (parts.length === 1) return parts[0]!;
+    const buffers: Uint8Array[] = [], children: Vector[] = [];
+    function bitmap(validity: boolean) {
+      const bytes = new Uint8Array(Math.ceil(length / 8));
+      let base = 0;
+      for (const part of parts) {
+        for (let i = 0; i < part.length; ++i) {
+          if (validity ? part.isValid(i) : bit(part.buffers[1]!, part.offset + i)) setBit(bytes, base + i);
+        }
+        base += part.length;
+      }
+      return bytes;
+    }
+    if (type !== 'null') buffers.push(nullCount ? bitmap(true) : empty);
+    if (type === 'bool') {
+      buffers.push(bitmap(false));
+    } else if (offsetWidth(type)) {
+      const large = offsetWidth(type) === 8;
+      const offsets = large ? new BigInt64Array(length + 1) : new Int32Array(length + 1);
+      let total = 0, index = 0;
+      const ranges = parts.map(part => {
+        const source = part.offsets!;
+        const first = Number(source[part.offset]);
+        const last = Number(source[part.offset + part.length]);
+        if (!large && total + last - first > 0x7fffffff) throw new RangeError('Combined offsets exceed int32');
+        for (let i = 1; i <= part.length; ++i) {
+          const value = total + Number(source[part.offset + i]) - first;
+          offsets[++index] = large ? BigInt(value) : value;
+        }
+        const base = total;
+        total += last - first;
+        return { part, first, last, base };
+      });
+      buffers.push(bytesOf(offsets));
+      if (typeof type === 'object' && 'child' in type) {
+        children.push(Vector.concat(type.child.type, ranges.map(({ part, first, last }) => part.children[0]!.slice(first, last))));
+      } else {
+        const data = new Uint8Array(total);
+        for (const { part, first, last, base } of ranges) data.set(part.buffers[2]!.subarray(first, last), base);
+        buffers.push(data);
+      }
+    } else if (typeof type === 'object' && type.kind === 'struct') {
+      type.fields.forEach((f, i) => children.push(Vector.concat(f.type,
+        parts.map(part => part.children[i]!.slice(part.offset, part.offset + part.length)))));
+    } else if (typeof type === 'object' && type.kind === 'fixedSizeList') {
+      children.push(Vector.concat(type.child.type, parts.map(part =>
+        part.children[0]!.slice(part.offset * type.size, (part.offset + part.length) * type.size))));
+    } else if (type !== 'null') {
+      const width = parts[0]!.byteWidth();
+      const data = new Uint8Array(length * width);
+      let base = 0;
+      for (const part of parts) {
+        const start = part.offset * width;
+        data.set(part.buffers[1]!.subarray(start, start + part.length * width), base);
+        base += part.length * width;
+      }
+      buffers.push(data);
+    }
+    return new Vector(type, { length, nullCount, buffers, children });
+  }
+
+  /** Rebase the physical buffers to row zero for IPC without materializing JavaScript rows. */
+  compact(): Vector<T> {
+    if (!this.isSlice) return this;
+    const { type, length, nullCount, offset } = this;
+    const end = offset + length;
+    const buffers: Uint8Array[] = [];
+    const children: Vector[] = [];
+    if (type !== 'null') buffers.push(nullCount ? bitmapRange(this.buffers[0]!, offset, length) : empty);
+    if (type === 'bool') {
+      buffers.push(bitmapRange(this.buffers[1]!, offset, length));
+    } else if (this.offsets) {
+      const first = Number(this.offsets[offset]), last = Number(this.offsets[end]);
+      const large = this.offsets instanceof BigInt64Array;
+      const offsets = large ? new BigInt64Array(length + 1) : new Int32Array(length + 1);
+      for (let i = 1; i <= length; i++) {
+        const value = Number(this.offsets[offset + i]) - first;
+        offsets[i] = large ? BigInt(value) : value;
+      }
+      buffers.push(bytesOf(offsets));
+      if (typeof type === 'object') children.push(this.children[0]!.slice(first, last).compact());
+      else buffers.push(this.buffers[2]!.subarray(first, last));
+    } else if (typeof type === 'object' && type.kind === 'fixedSizeList') {
+      children.push(this.children[0]!.slice(offset * type.size, end * type.size).compact());
+    } else if (typeof type === 'object' && type.kind === 'struct') {
+      for (const child of this.children) children.push(child.slice(offset, end).compact());
+    } else if (type !== 'null') {
+      const width = this.byteWidth();
+      buffers.push(this.buffers[1]!.subarray(offset * width, end * width));
+    }
+    return new Vector(type, { length, nullCount, buffers, children });
+  }
+
+  *[Symbol.iterator](): IterableIterator<ValueOf<T> | null> {
+    for (let i = 0; i < this.length; i++) yield this.get(i);
+  }
+  toArray(): (ValueOf<T> | null)[] { return Array.from(this); }
+}
+
+export function sliceBounds(length: number, start: number, end: number): [number, number] {
+  function clamp(n: number) {
+    n = Math.trunc(n) || 0;
+    return n < 0 ? Math.max(0, length + n) : Math.min(length, n);
+  }
+  const first = clamp(start);
+  return [first, Math.max(first, clamp(end))];
+}
+
+export function vectorFromArray<const T extends DataType>(values: Values, type: T): Vector<T>;
+export function vectorFromArray<A extends Values>(values: A): Vector<InferredType<A>>;
+export function vectorFromArray(values: Values, type?: DataType): Vector {
+  if (!Array.isArray(values) && !(ArrayBuffer.isView(values) && 'length' in values)) throw new TypeError('Expected array or typed array');
+  if (values.length > 0x7fffffff) throw new RangeError('Arrow vector exceeds int32 length');
+  if (type === undefined) type = infer(values);
+  validateType(type);
+  return new Vector(type, build(type, values));
+}

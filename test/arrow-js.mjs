@@ -1,0 +1,33 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { field, list, schema, struct, tableFromIPC, tableFromRows, tableToIPC } from 'arrow-typescript';
+
+const arrow = await import(process.env.ARROW_JS ? pathToFileURL(process.env.ARROW_JS).href : 'apache-arrow');
+for (const format of ['file', 'stream']) {
+  test(format + ' reads Apache Arrow JS dictionaries and signed integers', () => {
+    const input = arrow.tableFromArrays({ text: ['b', 'a', null, 'b'], n: new Int32Array([1, -2, 3, 4]) });
+    assert.equal(arrow.DataType.isDictionary(input.getChild('text').type), true);
+    const table = tableFromIPC(arrow.tableToIPC(input, format));
+    assert.deepEqual(table.getChild('text').toArray(), ['b', 'a', null, 'b']);
+    assert.deepEqual(table.getChild('n').toArray(), [1, -2, 3, 4]);
+  });
+
+  test('Apache Arrow JS reads ' + format + ' with nested rows, sliced bitmaps and metadata', () => {
+    const s = schema([field('a', 'int32', false), field('b', 'bool'), field('l', list('utf8')),
+      field('nested', struct([field('id', 'int64')]), true, { id: '7' })], { origin: 'unit' });
+    const rows = Array.from({ length: 18 }, (_, i) => ({
+      a: i, b: i % 3 === 0 ? null : i % 2 === 0, l: i % 2 === 0 ? [String(i), null] : [],
+      nested: i % 4 === 0 ? null : { id: BigInt(i) },
+    }));
+    const input = tableFromRows(rows, s).slice(3, 17);
+    const output = arrow.tableFromIPC(tableToIPC(input, format));
+    assert.equal(output.schema.metadata.get('origin'), 'unit');
+    assert.equal(output.schema.fields[3].metadata.get('id'), '7');
+    assert.equal(output.schema.fields[0].nullable, false);
+    for (let i = 0; i < input.numRows; ++i) {
+      const row = output.get(i);
+      assert.deepEqual({ a: row.a, b: row.b, l: [...row.l], nested: row.nested?.toJSON() ?? null }, rows[i + 3]);
+    }
+  });
+}

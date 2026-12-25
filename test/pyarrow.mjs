@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  Table, RecordBatch, tableFromArrays, decimal, field, fixedSizeList, largeList, list, mapType, schema, struct, tableFromIPC, tableFromRows, tableToIPC, timestamp,
+} from 'arrow-typescript';
+
+const s = schema([
+  field('id', 'uint64', false, { source: 'primary' }),
+  field('text', 'utf8'), field('ok', 'bool'), field('payload', 'binary'),
+  field('tags', list('int16')), field('info', struct([field('x', 'float64')])),
+  field('price', decimal(20, 2)), field('at', timestamp('ns', 'UTC')),
+  field('day', 'date32'), field('token', { kind: 'fixedSizeBinary', byteWidth: 2 }),
+  field('elapsed', { kind: 'duration', unit: 'us' }), field('empty', 'null'),
+  field('half', 'float16'), field('wide', 'largeUtf8'), field('largeBytes', 'largeBinary'),
+  field('children', largeList('uint8')), field('pair', fixedSizeList('int32', 2)),
+  field('pairs', mapType('utf8', 'int32')), field('small', decimal(9, 2, 32)), field('medium', decimal(18, 0, 64)),
+], { owner: 'test' });
+const rows = [
+  { id: 18446744073709551615n, text: '東京🌲', ok: false, payload: Uint8Array.of(255, 0),
+    tags: [1, null, -2], info: { x: 1.25 }, price: -12345678901234567890n, at: 1234567890123456789n,
+    day: -2, token: Uint8Array.of(1, 2), elapsed: -100n, empty: null, half: -1.25, wide: '🙂', largeBytes: Uint8Array.of(0, 253),
+    children: [1, null, 255], pair: [null, 7], pairs: [['a', 1], ['a', null]], small: -123n, medium: 999999999999999999n },
+  { id: 0n, text: null, ok: null, payload: null, tags: null, info: null, price: null,
+    at: null, day: null, token: null, elapsed: null, empty: null, half: null, wide: null, largeBytes: null, children: null,
+    pair: null, pairs: null, small: null, medium: null },
+  { id: 42n, text: '', ok: true, payload: new Uint8Array(), tags: [], info: { x: null },
+    price: 0n, at: -1n, day: 0, token: Uint8Array.of(0, 0), elapsed: 0n, empty: null, half: 65504, wide: '', largeBytes: new Uint8Array(),
+    children: [], pair: [1, 2], pairs: [], small: 0n, medium: -1n },
+];
+const table = tableFromRows(rows.slice(0, 2), s).concat(tableFromRows(rows.slice(2), s));
+const dir = mkdtempSync(join(tmpdir(), 'arrow-interop-'));
+try {
+  for (const format of ['file', 'stream']) writeFileSync(join(dir, 'ts.' + format), tableToIPC(table, format));
+  const data = tableFromArrays({ repeated: new Int32Array(80000).fill(42), tiny: new Array(80000).fill(null) },
+    schema([field('repeated', 'int32'), field('tiny', 'bool')]));
+  const tagged = new RecordBatch(data.schema, data.batches[0].columns, 80000, { batch: 'custom' });
+  const compressed = new Table(data.schema, [tagged], { file: 'custom' });
+  for (const format of ['file', 'stream']) for (const compression of ['lz4', 'zstd']) {
+    const bytes = tableToIPC(compressed, format, { compression });
+    assert.ok(bytes.length < 10000);
+    writeFileSync(join(dir, 'ts.' + compression + '.' + format), bytes);
+  }
+  execFileSync(process.env.PYTHON ?? 'python3', [fileURLToPath(new URL('./interop.py', import.meta.url)), dir], { stdio: 'inherit' });
+  for (const format of ['file', 'stream']) {
+    for (const codec of ['lz4', 'zstd']) {
+      const loaded = tableFromIPC(readFileSync(join(dir, 'py.' + codec + '.' + format)));
+      assert.deepEqual(loaded.fileMetadata, format === 'file' ? { file: 'custom' } : {});
+      assert.deepEqual(loaded.batches[0].metadata, { batch: 'custom' });
+      assert.deepEqual(loaded.getChild('repeated').toArray(), data.getChild('repeated').toArray());
+      assert.equal(loaded.getChild('tiny').nullCount, 80000);
+    }
+    const result = tableFromIPC(new Uint8Array(readFileSync(join(dir, 'py.' + format))));
+    assert.deepEqual(result.schema, s);
+    assert.deepEqual(result.toArray(), rows);
+    assert.deepEqual(result.batches.map(b => b.numRows), [2, 1]);
+    const dict = tableFromIPC(readFileSync(join(dir, 'dict.' + format)));
+    assert.deepEqual(dict.getChild('label').toArray(), ['a', null, 'b', 'b', 'c']);
+  }
+  console.log('PyArrow file and stream interoperability passed in both directions.');
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}

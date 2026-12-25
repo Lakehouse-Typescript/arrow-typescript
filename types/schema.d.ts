@@ -1,0 +1,119 @@
+export declare const numericArrays: {
+    readonly int8: Int8ArrayConstructor;
+    readonly uint8: Uint8ArrayConstructor;
+    readonly int16: Int16ArrayConstructor;
+    readonly uint16: Uint16ArrayConstructor;
+    readonly int32: Int32ArrayConstructor;
+    readonly uint32: Uint32ArrayConstructor;
+    readonly int64: BigInt64ArrayConstructor;
+    readonly uint64: BigUint64ArrayConstructor;
+    readonly float32: Float32ArrayConstructor;
+    readonly float64: Float64ArrayConstructor;
+};
+export type NumericType = keyof typeof numericArrays;
+export type TypedArray = Int8Array | Uint8Array | Int16Array | Uint16Array | Int32Array | Uint32Array | Float32Array | Float64Array | BigInt64Array | BigUint64Array;
+export type Primitive = NumericType | 'float16' | 'largeBinary' | 'largeUtf8' | 'null' | 'bool' | 'utf8' | 'binary' | 'date32' | 'date64';
+export type TimeUnit = 's' | 'ms' | 'us' | 'ns';
+export type DataType = Primitive | {
+    readonly kind: 'timestamp';
+    readonly unit: TimeUnit;
+    readonly timezone?: string;
+} | {
+    readonly kind: 'time';
+    readonly unit: TimeUnit;
+} | {
+    readonly kind: 'duration';
+    readonly unit: TimeUnit;
+} | {
+    readonly kind: 'decimal';
+    readonly precision: number;
+    readonly scale: number;
+    readonly bitWidth: 32 | 64 | 128 | 256;
+} | {
+    readonly kind: 'fixedSizeBinary';
+    readonly byteWidth: number;
+} | {
+    readonly kind: 'list' | 'largeList';
+    readonly child: Field;
+} | {
+    readonly kind: 'fixedSizeList';
+    readonly child: Field;
+    readonly size: number;
+} | {
+    readonly kind: 'map';
+    readonly child: Field;
+    readonly keysSorted: boolean;
+} | {
+    readonly kind: 'struct';
+    readonly fields: readonly Field[];
+};
+export type ValueOf<T extends DataType> = T extends 'null' ? null : T extends 'bool' ? boolean : T extends 'utf8' | 'largeUtf8' ? string : T extends 'binary' | 'largeBinary' | {
+    kind: 'fixedSizeBinary';
+} ? Uint8Array : T extends 'int64' | 'uint64' | 'date64' | {
+    kind: 'timestamp' | 'duration' | 'decimal';
+} ? bigint : T extends {
+    kind: 'time';
+    unit: infer U;
+} ? U extends 's' | 'ms' ? number : bigint : T extends {
+    kind: 'map';
+} ? readonly (readonly [unknown, unknown])[] : T extends {
+    kind: 'list' | 'largeList' | 'fixedSizeList';
+    child: Field<infer C>;
+} ? DataType extends C ? readonly unknown[] : readonly (ValueOf<C> | null)[] : T extends {
+    kind: 'struct';
+} ? Record<string, unknown> : number;
+export type Metadata = Readonly<Record<string, string>>;
+export interface Field<T extends DataType = DataType> {
+    readonly name: string;
+    readonly type: T;
+    readonly nullable: boolean;
+    readonly metadata: Metadata;
+}
+export interface Schema {
+    readonly fields: readonly Field[];
+    readonly metadata: Metadata;
+}
+export declare function checkMetadata(metadata: Metadata): void;
+export declare function field<const T extends DataType>(name: string, type: T, nullable?: boolean, metadata?: Metadata): Field<T>;
+export declare function schema(fields: readonly Field[], metadata?: Metadata): Schema;
+export declare function timestamp<const U extends TimeUnit>(unit: U, timezone?: string): {
+    readonly kind: 'timestamp';
+    readonly unit: U;
+    readonly timezone?: string;
+};
+export declare function decimal(precision: number, scale?: number, bitWidth?: 32 | 64 | 128 | 256): {
+    readonly kind: 'decimal';
+    readonly precision: number;
+    readonly scale: number;
+    readonly bitWidth: 32 | 64 | 128 | 256;
+};
+export declare function list<const T extends DataType>(type: T, nullable?: boolean): {
+    readonly kind: 'list';
+    readonly child: Field<T>;
+};
+export declare function largeList<const T extends DataType>(type: T, nullable?: boolean): {
+    readonly kind: 'largeList';
+    readonly child: Field<T>;
+};
+export declare function fixedSizeList<const T extends DataType>(type: T, size: number, nullable?: boolean): {
+    readonly kind: 'fixedSizeList';
+    readonly child: Field<T>;
+    readonly size: number;
+};
+export declare function mapType(key: DataType, value: DataType, keysSorted?: boolean): {
+    readonly kind: 'map';
+    readonly child: Field<{
+        readonly kind: 'struct';
+        readonly fields: readonly Field<DataType>[];
+    }>;
+    readonly keysSorted: boolean;
+};
+export declare function struct(fields: readonly Field[]): {
+    readonly kind: 'struct';
+    readonly fields: readonly Field<DataType>[];
+};
+export declare const units: readonly ['s', 'ms', 'us', 'ns'];
+export declare function offsetWidth(type: DataType): 0 | 4 | 8;
+export declare function validateType(type: DataType): void;
+export declare function equal(a: unknown, b: unknown): boolean;
+export declare function physical(type: DataType): NumericType | undefined;

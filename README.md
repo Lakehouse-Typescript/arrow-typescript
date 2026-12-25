@@ -1,0 +1,159 @@
+# arrow-typescript
+
+Build typed columns, query record batches, and exchange Apache Arrow IPC files
+and streams in TypeScript or JavaScript. The package uses ES modules and targets
+Node.js 22.15+. The runtime, build and default tests use **zero npm dependencies**.
+A native TypeScript encoder and reader handle Arrow’s FlatBuffers metadata.
+
+## Quick start
+
+From the package directory, run `npm run build`. To use the local
+build in a sibling project, run `npm install ../arrow-typescript` there.
+
+```ts
+import { field, schema, tableFromArrays, tableFromIPC, tableToIPC } from 'arrow-typescript';
+
+const events = schema([
+  field('id', 'uint64', false),
+  field('city', 'utf8'),
+  field('active', 'bool'),
+], { source: 'demo' });
+
+const table = tableFromArrays({
+  id: [1n, 2n, 3n],
+  city: ['Berlin', null, '東京'],
+  active: [true, false, true],
+}, events);
+
+const bytes = tableToIPC(table, 'file');
+const restored = tableFromIPC(bytes);
+console.log(restored.select(['id', 'city']).slice(1).toArray());
+// [{ id: 2n, city: null }, { id: 3n, city: '東京' }]
+```
+
+## Build and access columns
+
+`vectorFromArray(values, type?)` creates an Arrow vector. Typed numeric arrays
+retain their width and share storage with the vector. Regular arrays infer
+Float64 for numbers, Int64 for bigints, UTF-8 for strings, and Boolean for
+booleans. Use explicit fields for empty or all-null input when the intended
+type is known. Missing row properties and undefined values become null.
+
+```ts
+import { decimal, list, tableFromArrays, timestamp, vectorFromArray } from 'arrow-typescript';
+
+const readings = tableFromArrays({
+  station: new Int32Array([1, 2]),
+  labels: vectorFromArray([['north', 'outdoor'], []], list('utf8')),
+  price: vectorFromArray([1299n, null], decimal(10, 2)),
+  observed: vectorFromArray([1000000000n, 2000000000n], timestamp('ns', 'UTC')),
+});
+
+console.log(readings.getChild('price')?.get(0)); // 1299n represents 12.99
+```
+
+- `tableFromRows(rows, schema?)` accepts objects. An explicit schema selects
+  fields in schema order. `recordBatchFromArrays` creates one batch.
+- `new Table(schema, batches)` combines batches with the same schema.
+  `concat` preserves batch boundaries. Iteration yields plain row objects.
+  `Vector.concat(type, columns)` combines matching vectors directly from their buffers.
+- `get(i)` reads one value or row and returns null for an out-of-range index.
+  `getChild(name)` returns a column, combining chunks for a multi-batch table.
+- `slice(start, end)` uses an exclusive end, accepts negative indices and shares
+  buffers. `vector.compact()` rebases a slice for serialization.
+- Treat shared input arrays and IPC bytes as immutable for the lifetime of
+  their views. Binary values are byte views. Copy a view with `new Uint8Array(view)`
+  when you need separate ownership.
+
+## Stream record batches
+
+`tableToIPC(table)` produces an IPC stream by default. `tableFromIPC` accepts
+a complete stream or file as a Uint8Array or ArrayBuffer. For incremental
+processing, pass any synchronous or asynchronous iterable of byte chunks to
+`readIPCStream`. The writer takes an explicit schema so it can also emit
+a schema-only stream.
+
+```ts
+import { readIPCStream, tableFromRows, writeIPCStream } from 'arrow-typescript';
+
+const table = tableFromRows([{ id: 1n }, { id: 2n }]);
+const chunks = writeIPCStream(table.schema, table.batches);
+for await (const batch of readIPCStream(chunks)) {
+  console.log(batch.numRows); // 2
+}
+```
+
+## Compression and metadata
+
+Use LZ4 or Zstandard for files and streams. Readers detect compression per
+batch. LZ4 runs in TypeScript. Zstandard uses the codec included in Node.js.
+The default writer produces uncompressed IPC.
+
+```ts
+import { tableFromArrays, tableFromIPC, tableToIPC } from 'arrow-typescript';
+
+const readings = tableFromArrays({ station: new Int32Array(80000).fill(42) });
+const file = tableToIPC(readings, 'file', { compression: 'lz4' });
+const result = tableFromIPC(file, { maxDecodedBytes: 1024 * 1024 });
+console.log(result.numRows); // 80000
+```
+
+`writeIPCStream(schema, batches, { compression: 'zstd' })` compresses each
+batch as it arrives. Both readers accept `maxMetadataBytes` (64 MiB by
+default per header or footer), `maxBodyBytes` (2 GiB per encoded batch), and
+`maxDecodedBytes` (2 GiB across the decoded buffers in each batch). Choose
+limits to match your workload.
+
+Access custom metadata on `table.schema.metadata`, each field’s `metadata`,
+`batch.metadata`, and `table.fileMetadata` for file footers. A record batch
+takes metadata as its fourth argument, after the row count. A table takes
+file metadata as its third argument.
+
+## Format support
+
+The implementation follows the [Arrow columnar format](https://arrow.apache.org/docs/format/Columnar.html).
+It writes little-endian V5 IPC, reads V4 and V5 metadata, and
+decodes dictionary batches including deltas into ordinary columns. Files use
+the footer block index. Schema and field metadata use string keys and values.
+Field names are unique within each schema or struct. Each batch supports up to
+2³¹ − 1 rows. Lists, strings, and binary values support 32-bit and 64-bit
+offsets through their regular and large variants.
+
+| Arrow type | JavaScript value |
+| --- | --- |
+| Null, Boolean | null, boolean |
+| Int8/16/32, UInt8/16/32, Float16/32/64 | number |
+| Int64, UInt64 | bigint |
+| Utf8, LargeUtf8, Binary, LargeBinary, fixed-size binary | string, Uint8Array |
+| Decimal32/64/128/256 | unscaled bigint with precision and scale in the schema |
+| Date32, Date64 | number of days, bigint milliseconds since epoch |
+| Time, Timestamp, Duration | number for Time32, bigint for 64-bit counts in the declared unit |
+| List, LargeList, FixedSizeList, Struct | nested arrays and plain objects |
+| Map | ordered key-value pairs, preserving duplicate keys |
+
+Specify time and duration as `{ kind: 'time', unit: 'ms' }` or
+`{ kind: 'duration', unit: 'us' }`. Units are `s`, `ms`, `us` and `ns`.
+Use `{ kind: 'fixedSizeBinary', byteWidth: 16 }` for fixed-width bytes.
+Use `struct([field('x', 'int32')])` for a nested record.
+Use `largeList('utf8')`, `fixedSizeList('float32', 3)`, and
+`mapType('utf8', 'int32')` for nested columns. Map input accepts a JavaScript
+Map or an array of key-value pairs. Large byte columns use `'largeUtf8'` and
+`'largeBinary'`.
+
+## Development
+
+- `npm run build` transforms the TypeScript source with Node’s built-in
+  `stripTypeScriptTypes` and copies the checked-in declarations into `dist`.
+- `npm test` builds and runs the offline suite, including independent IPC
+  fixtures from Apache Arrow JS 21.2.0 and PyArrow 27.0.0.
+- `npm run test:package` uses an empty npm cache to build, test, pack, install
+  and run the examples offline. `npm pack` creates an installable tarball.
+
+Additional checks use separately installed tools. Set `TSC` to a TypeScript
+5.9+ compiler executable for `npm run types:check`. Run `npm run types:update`
+after changing the public API. Set `ARROW_JS` to the Apache Arrow JS ESM
+entry point for `npm run test:arrow-js`, or `PYTHON` to a Python interpreter
+with PyArrow for `npm run test:pyarrow`. Both interoperability checks read
+and write Arrow files and streams.
+
+Licensed under Apache-2.0.

@@ -1,0 +1,32 @@
+{
+  "name": "arrow-typescript",
+  "version": "0.1.0",
+  "description": "Typed columnar data, record batches and Apache Arrow IPC for TypeScript and JavaScript.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.15"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "npm run build && node --test \"test/*.test.mjs\"",
+    "test:pyarrow": "npm run build && node test/pyarrow.mjs",
+    "prepack": "npm run build",
+    "test:arrow-js": "npm run build && node --test test/arrow-js.mjs",
+    "types:check": "node scripts/types.mjs",
+    "types:update": "node scripts/types.mjs --write",
+    "test:package": "node scripts/test-package.mjs"
+  }
+}
