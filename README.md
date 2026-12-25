@@ -58,12 +58,40 @@ console.log(readings.getChild('price')?.get(0)); // 1299n represents 12.99
   `concat` preserves batch boundaries. Iteration yields plain row objects.
   `Vector.concat(type, columns)` combines matching vectors directly from their buffers.
 - `get(i)` reads one value or row and returns null for an out-of-range index.
-  `getChild(name)` returns a column, combining chunks for a multi-batch table.
+  `getChild(name)` returns a column. Multi-batch tables cache a `ChunkedVector`
+  that shares the batches. Access `.chunks` for per-batch loops or call
+  `.compact()` for contiguous storage.
 - `slice(start, end)` uses an exclusive end, accepts negative indices and shares
   buffers. `vector.compact()` rebases a slice for serialization.
 - Treat shared input arrays and IPC bytes as immutable for the lifetime of
   their views. Binary values are byte views. Copy a view with `new Uint8Array(view)`
   when you need separate ownership.
+
+## Work with repeated strings
+
+`dictionaryFromArray` stores distinct strings once. A `DictionaryVector`
+resolves codes on access and caches decoded strings in small dictionaries.
+Use `.indicesOf(value)` for matching row positions, `.indices` for the code
+vector and `.dictionary` for the distinct values.
+
+```ts
+import { dictionaryFromArray, openIPCFile, tableFromArrays, tableToIPC } from 'arrow-typescript';
+
+const city = dictionaryFromArray(['Berlin', null, '東京', 'Berlin']);
+console.log([...city.indicesOf('Berlin')]); // [0, 3]
+const file = openIPCFile(tableToIPC(tableFromArrays({ city }), 'file'));
+console.log(file.readBatch(0).getChild('city')?.get(2)); // 東京
+```
+
+`tableToIPC` keeps top-level UTF-8 columns dictionary-encoded when every
+batch supplies a dictionary. Pass `{ dictionaryColumns: ['city'] }` to
+encode selected UTF-8 fields, or `{ dictionaryColumns: [] }` for plain output.
+`writeIPCStream` emits the schema first and uses plain output by default.
+Its `dictionaryColumns` option enables incremental dictionaries.
+
+`openIPCFile(bytes)` opens the footer and dictionaries once. Use
+`numRecordBatches` and `readBatch(index)` for selective reads from in-memory
+file bytes. Each call decodes the requested batch. `tableFromIPC` reads all batches.
 
 ## Stream record batches
 
@@ -82,6 +110,18 @@ for await (const batch of readIPCStream(chunks)) {
   console.log(batch.numRows); // 2
 }
 ```
+
+## Read Iceberg scans
+
+Pass the byte chunks from `iceberg-typescript`'s `scanArrowIPC(table, options)`
+directly to `readIPCStream`. Each batch exposes the same logical values for
+dictionary and plain UTF-8 encodings. The separate `scanArrow` API returns
+Apache Arrow JS record batches.
+
+For an existing packed column, `vectorFromUtf8({ valueOffsets, data, nullBitmap,
+length, nullCount })` validates the offsets and null count and shares the input
+buffers. Supply `Int32Array` offsets and a `Uint8Array` payload. The bitmap,
+length and null count are optional.
 
 ## Compression and metadata
 
@@ -113,7 +153,7 @@ file metadata as its third argument.
 
 The implementation follows the [Arrow columnar format](https://arrow.apache.org/docs/format/Columnar.html).
 It writes little-endian V5 IPC, reads V4 and V5 metadata, and
-decodes dictionary batches including deltas into ordinary columns. Files use
+reads dictionary batches and deltas as lazy vectors. Files use
 the footer block index. Schema and field metadata use string keys and values.
 Field names are unique within each schema or struct. Each batch supports up to
 2³¹ − 1 rows. Lists, strings, and binary values support 32-bit and 64-bit
@@ -155,5 +195,10 @@ after changing the public API. Set `ARROW_JS` to the Apache Arrow JS ESM
 entry point for `npm run test:arrow-js`, or `PYTHON` to a Python interpreter
 with PyArrow for `npm run test:pyarrow`. Both interoperability checks read
 and write Arrow files and streams.
+
+See the [benchmark guide](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/benchmarks/README.md)
+for reproducible comparisons with Apache Arrow JS and the
+[60 weighted workflows](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/benchmarks/WORKFLOWS.md)
+for performance priorities.
 
 Licensed under Apache-2.0.

@@ -1,0 +1,91 @@
+# Benchmarks
+
+The [60 weighted workflows](WORKFLOWS.md) describe the broader performance
+priorities. These two local suites measure 17 of them. Reference packages live
+outside this project. The default build and tests use Node.js alone.
+
+## Run locally
+
+Set `ARROW_JS` to the Apache Arrow JS ESM entry point and `ICEBERG_ROOT` to
+a built iceberg-typescript checkout with its Parquet and Arrow dependencies
+available. The Iceberg suite creates a temporary local table and cleans it up.
+
+```sh
+export ARROW_JS=/path/to/node_modules/apache-arrow/Arrow.node.mjs
+export ICEBERG_ROOT=/path/to/iceberg-typescript
+export RUNS=21
+npm run bench:iceberg
+npm run bench:columns
+```
+
+For a three-way comparison, build a separate copy of the original implementation
+and set `ARROW_BASELINE` before running the suites.
+
+```sh
+base=$(mktemp -d)
+git archive 3ad5bf2 | tar -x -C "$base"
+(cd "$base" && npm run build)
+export ARROW_BASELINE="$base/dist/index.js"
+```
+
+Each benchmark rotates the execution order, warms up for four rounds and
+reports median and p95 milliseconds per operation as JSON lines. The default
+is 11 measured rounds. Short operations repeat within a round. Each sample
+checks a result against the other implementations. Full input comparisons
+and verification of serialized data run outside the timer.
+
+## Local results
+
+Node.js 24.16.0 on Linux, Intel Core i9-12900HK, Apache Arrow JS 21.2.0,
+iceberg-typescript `accff92b`, arrow-typescript `3ab315b`, baseline `3ad5bf2`.
+These are medians in milliseconds from 21 measured rounds on a shared machine.
+Times vary with memory pressure, system load, runtime and input distribution.
+The ratio divides the Apache Arrow JS time by the arrow-typescript time.
+Treat small differences as ties.
+
+### Iceberg IPC, 100,000 rows
+
+A local Parquet table supplies ten 10,000-row batches through `scanArrowIPC`.
+The four fields are an Int32 ID, nullable city with four possible strings,
+nullable Float64 amount and Boolean flag. Each reader receives identical bytes.
+The timer starts after Parquet scanning and IPC generation. Sampling reads the
+last city of each batch. Full consumption reads every value and computes a
+checksum. Round trips read and write the stream, with Apache Arrow JS checking
+each output column against the source rows.
+
+| Workflow | Current ms | Baseline ms | Apache JS ms | Ratio |
+| --- | ---: | ---: | ---: | ---: |
+| dictionary/open-sample | 0.525 | 85.804 | 0.757 | 1.44× |
+| dictionary/full | 5.584 | 101.773 | 18.611 | 3.33× |
+| dictionary/round-trip | 1.319 | 94.748 | 1.501 | 1.14× |
+| utf8/open-sample | 0.253 | 0.625 | 0.243 | 0.96× |
+| utf8/full | 12.794 | 19.965 | 31.964 | 2.50× |
+| utf8/round-trip | 0.627 | 0.910 | 0.740 | 1.18× |
+
+The dictionary input was 1,643,736 bytes. The new writer produced
+1,641,760 bytes, the plain-output baseline produced 2,159,368 bytes and Apache
+Arrow JS produced 1,643,736 bytes. The plain input was 2,159,256 bytes.
+
+### Columns and files
+
+Numeric cases use ten distinct batches of 100,000 Int32 values. The lookup
+uses a previously accessed table. The contiguous copy allocates fresh storage.
+The indexed read opens a file and reads its last batch. The baseline uses
+its full file reader. String builds use 100,000 nullable values with explicit
+plain UTF-8 on both sides. The equality filter returns row positions from an
+already opened column using dictionary codes here and a scalar loop in both
+references. It measures those particular algorithms.
+
+| Workflow | Current ms | Baseline ms | Apache JS ms | Ratio |
+| --- | ---: | ---: | ---: | ---: |
+| int32/open-and-sample | 0.033 | 0.026 | 0.093 | 2.82× |
+| int32/lookup-existing-table | 0.000577 | 0.582 | 0.002985 | 5.18× |
+| int32/contiguous-copy | 0.442 | 0.424 | 0.445 | 1.01× |
+| int32/scan | 8.841 | 11.469 | 21.209 | 2.40× |
+| int32/write-stream | 0.637 | 0.541 | 0.785 | 1.23× |
+| int32/write-file | 0.553 | 0.540 | 0.687 | 1.24× |
+| utf8/build-repeated | 2.951 | 78.616 | 91.562 | 31.03× |
+| utf8/build-unique | 5.114 | 94.934 | 85.251 | 16.67× |
+| utf8/build-unicode | 9.890 | 72.927 | 91.301 | 9.23× |
+| dictionary/equality-filter | 0.476 | 13.589 | 5.631 | 11.84× |
+| int32/open-file-last-batch | 0.008882 | 0.031 | 0.020 | 2.24× |

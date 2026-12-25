@@ -3,6 +3,10 @@
   "version": "0.1.0",
   "description": "Typed columnar data, record batches and Apache Arrow IPC for TypeScript and JavaScript.",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lakehouse-Typescript/arrow-typescript.git"
+  },
   "type": "module",
   "sideEffects": false,
   "engines": {
@@ -27,6 +31,8 @@
     "test:arrow-js": "npm run build && node --test test/arrow-js.mjs",
     "types:check": "node scripts/types.mjs",
     "types:update": "node scripts/types.mjs --write",
+    "bench:columns": "npm run build && node benchmarks/columns.mjs",
+    "bench:iceberg": "npm run build && node benchmarks/iceberg.mjs",
     "test:package": "node scripts/test-package.mjs"
   }
 }
