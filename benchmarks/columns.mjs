@@ -55,7 +55,38 @@ for (const kind of ['repeated', 'unique', 'unicode']) {
     assert.deepEqual([...build()], data);
     return () => build().get(data.length - 1).length;
   });
+  // Open a fresh plain column on every run, including the first string decode.
+  const input = reference.vectorFromArray(data, new reference.Utf8());
+  const bytes = reference.tableToIPC(new reference.Table({ text: input }), 'stream');
+  compare('utf8/scan-' + kind, lib => {
+    const open = () => lib.tableFromIPC(bytes).getChild('text');
+    assert.deepEqual([...open()], data);
+    return () => {
+      const vector = open();
+      let total = 0;
+      for (let i = 0; i < vector.length; i++) total += vector.get(i)?.length ?? 0;
+      return total;
+    };
+  });
 }
+
+for (const type of ['int32', 'bool']) {
+  for (const every of [0, 17, 2]) {
+    const values = Array.from({ length: 100000 }, (_, i) =>
+      every && i % every === 0 ? null : type === 'bool' ? i % 3 === 0 : i);
+    compare(type + '/scan-' + (every ? 'null-every-' + every : 'dense'), (lib, key) => {
+      const physical = type === 'int32' ? new reference.Int32() : new reference.Bool();
+      const vector = lib.vectorFromArray(values, key === 'apache' ? physical : type);
+      assert.deepEqual([...vector], values);
+      return () => {
+        let total = 0;
+        for (let i = 0; i < vector.length; i++) total += Number(vector.get(i) ?? -1);
+        return total;
+      };
+    });
+  }
+}
+
 const lookup = Array.from({ length: 100000 }, (_, i) => i % 17 === 0 ? null : 'city-' + i % 20);
 const bytes = reference.tableToIPC(reference.tableFromArrays({ city: lookup }));
 const matching = lookup.flatMap((v, i) => v === 'city-4' ? [i] : []);

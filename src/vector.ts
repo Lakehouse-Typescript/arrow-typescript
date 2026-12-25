@@ -1,4 +1,4 @@
-import { decodeUtf8, packBytes } from './utf8.js';
+import { decodeUtf8, packBytes, Utf8Cache } from './utf8.js';
 import { appendBits, bit, countValid, setBit } from './bitmap.js';
 import { halfBits, halfNumber } from './float16.js';
 import {
@@ -238,8 +238,8 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
   private readonly layout: Layout;
   get buffers(): readonly Uint8Array[] { return this.layout.buffers; }
   get children(): readonly Vector[] { return this.layout.children; }
-  private readonly numbers?: TypedArray;
-  private readonly offsets?: Int32Array | BigInt64Array;
+  protected readonly numbers?: TypedArray;
+  protected readonly offsets?: Int32Array | BigInt64Array;
 
   readonly type: T;
   readonly offset: number;
@@ -352,7 +352,7 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
     let nullCount = 0;
     if (this.nullCount === this.length) nullCount = last - first;
     else if (this.nullCount) nullCount = last - first - countValid(this.buffers[0]!, this.offset + first, last - first);
-    return new Vector(this.type, {
+    return makeVector(this.type, {
       length: last - first, nullCount, buffers: this.buffers, children: this.children,
     }, this.offset + first, true);
   }
@@ -435,7 +435,7 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
       }
       buffers.push(data);
     }
-    return new Vector(type, { length, nullCount, buffers, children });
+    return makeVector(type, { length, nullCount, buffers, children });
   }
 
   /** Rebase the physical buffers to row zero for IPC without materializing JavaScript rows. */
@@ -468,7 +468,7 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
       const width = this.byteWidth();
       buffers.push(this.buffers[1]!.subarray(offset * width, end * width));
     }
-    return new Vector(type, { length, nullCount, buffers, children });
+    return makeVector(type, { length, nullCount, buffers, children });
   }
 
   *[Symbol.iterator](): IterableIterator<ValueOf<T> | null> {
@@ -479,6 +479,64 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
     for (let i = 0; i < values.length; i++) values[i] = this.get(i);
     return values;
   }
+}
+
+// Choose the hot scalar reader once per column. Keep methods on the prototype
+// so a scan can reuse the same code across batches and slices.
+class DenseNumericVector<T extends DataType> extends Vector<T> {
+  override get(index: number): ValueOf<T> | null {
+    if (!Number.isInteger(index) || index < 0 || index >= this.length) return null;
+    return this.numbers![this.offset + index] as ValueOf<T>;
+  }
+}
+
+class NullableNumericVector<T extends DataType> extends Vector<T> {
+  override get(index: number): ValueOf<T> | null {
+    if (!Number.isInteger(index) || index < 0 || index >= this.length) return null;
+    const i = this.offset + index;
+    return bit(this.buffers[0]!, i) ? this.numbers![i] as ValueOf<T> : null;
+  }
+}
+
+class BooleanVector<T extends DataType> extends Vector<T> {
+  override get(index: number): ValueOf<T> | null {
+    if (!Number.isInteger(index) || index < 0 || index >= this.length) return null;
+    const i = this.offset + index;
+    if (this.nullCount && !bit(this.buffers[0]!, i)) return null;
+    return bit(this.buffers[1]!, i) as ValueOf<T>;
+  }
+}
+
+class Utf8Vector<T extends DataType> extends Vector<T> {
+  #reads = 0;
+  #cache?: Utf8Cache | null;
+
+  override get(index: number): ValueOf<T> | null {
+    if (!this.isValid(index)) return null;
+    const i = this.offset + index;
+    const start = Number(this.offsets![i]), end = Number(this.offsets![i + 1]);
+    const data = this.buffers[2]!;
+    const length = end - start;
+    if (length >= 4 && length <= 64 && this.length >= 128 && this.#cache !== null) {
+      // Wait for a scan, then keep the cache only if at least one in eight
+      // of the first 256 probes reuses a decoded string.
+      if (++this.#reads === 8) this.#cache = new Utf8Cache();
+      if (this.#reads === 8 + 256 && this.#cache && this.#cache.hits < 32) this.#cache = null;
+      if (this.#cache) return this.#cache.read(data, start, end) as ValueOf<T>;
+    }
+    return decodeUtf8(data, start, end) as ValueOf<T>;
+  }
+}
+
+/** @internal */
+export function makeVector<T extends DataType>(type: T, layout: Layout, offset = 0, isSlice = false): Vector<T> {
+  if (physical(type)) {
+    const Ctor = layout.nullCount ? NullableNumericVector : DenseNumericVector;
+    return new Ctor(type, layout, offset, isSlice);
+  }
+  if (type === 'utf8' || type === 'largeUtf8') return new Utf8Vector(type, layout, offset, isSlice);
+  if (type === 'bool') return new BooleanVector(type, layout, offset, isSlice);
+  return new Vector(type, layout, offset, isSlice);
 }
 
 // Rebase child offsets while retaining each selected value's original type id.
@@ -524,7 +582,7 @@ export function vectorFromArray(values: Values, type?: DataType): Vector {
   if (values.length > 0x7fffffff) throw new RangeError('Arrow vector exceeds int32 length');
   if (type === undefined) type = infer(values);
   validateType(type);
-  return new Vector(type, build(type, values));
+  return makeVector(type, build(type, values));
 }
 
 /** Adopt packed UTF-8 offsets, payload and validity bits without copying them. */
@@ -543,7 +601,7 @@ export function vectorFromUtf8(input: {
   }
   const nullCount = nullBitmap.length ? length - countValid(nullBitmap, 0, length) : 0;
   if (input.nullCount !== undefined && input.nullCount !== nullCount) throw new RangeError('Invalid UTF-8 null count');
-  return new Vector('utf8', {
+  return makeVector('utf8', {
     length, nullCount, children: [],
     buffers: [nullBitmap.subarray(0, Math.ceil(length / 8)), bytesOf(valueOffsets.subarray(0, length + 1)), data.subarray(0, previous)],
   });
@@ -599,7 +657,7 @@ export function vectorFromBuffers<const T extends DataType>(type: T, input: Vect
     }
     if (type.kind === 'fixedSizeList' && children[0]!.length !== length * type.size) throw new RangeError('Arrow list length mismatch');
   }
-  const result = new Vector(type, { length, nullCount, buffers, children });
+  const result = makeVector(type, { length, nullCount, buffers, children });
   if (offsetWidth(type)) {
     const limit = children[0]?.length ?? data!.byteLength;
     let last = 0;

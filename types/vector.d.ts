@@ -19,8 +19,8 @@ export declare class Vector<T extends DataType = DataType> implements Iterable<V
     private readonly layout;
     get buffers(): readonly Uint8Array[];
     get children(): readonly Vector[];
-    private readonly numbers?;
-    private readonly offsets?;
+    protected readonly numbers?: TypedArray;
+    protected readonly offsets?: Int32Array | BigInt64Array;
     readonly type: T;
     readonly offset: number;
     readonly isSlice: boolean;
@@ -45,6 +45,8 @@ export declare class Vector<T extends DataType = DataType> implements Iterable<V
     [Symbol.iterator](): IterableIterator<ValueOf<T> | null>;
     toArray(): (ValueOf<T> | null)[];
 }
+/** @internal */
+export declare function makeVector<T extends DataType>(type: T, layout: Layout, offset?: number, isSlice?: boolean): Vector<T>;
 export declare function sliceBounds(length: number, start: number, end: number): [number, number];
 export declare function vectorFromArray<const T extends DataType>(values: Values, type: T): Vector<T>;
 export declare function vectorFromArray<A extends Values>(values: A): Vector<InferredType<A>>;

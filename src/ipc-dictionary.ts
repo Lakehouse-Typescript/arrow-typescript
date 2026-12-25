@@ -2,7 +2,7 @@ import { bit } from './bitmap.js';
 import { DictionaryVector, indexData } from './dictionary.js';
 import type { Schema } from './schema.js';
 import type { RecordBatch } from './table.js';
-import { Vector, vectorFromArray } from './vector.js';
+import { makeVector, type Vector, vectorFromArray } from './vector.js';
 
 // One monotonically growing code space per field works for both streams and files.
 // Resolve only referenced entries, so a slice never publishes the other rows' strings.
@@ -55,7 +55,7 @@ class DictionaryWriter {
         if (identity) return finish(dict.indices);
         const codes = new Int32Array(column.length);
         for (let i = 0; i < codes.length; ++i) codes[i] = mapping[source[i]!]!;
-        return finish(new Vector('int32', {
+        return finish(makeVector('int32', {
           length: codes.length, nullCount: column.nullCount, children: [],
           buffers: [dict.indices.compact().buffers[0]!, new Uint8Array(codes.buffer)],
         }));
@@ -81,7 +81,7 @@ class DictionaryWriter {
       if (validity) validity[i >>> 3]! |= 1 << (i & 7);
       codes[i] = code;
     }
-    return finish(new Vector('int32', {
+    return finish(makeVector('int32', {
       length: codes.length, nullCount: column.nullCount, children: [],
       buffers: [validity ?? new Uint8Array(), new Uint8Array(codes.buffer)],
     }));

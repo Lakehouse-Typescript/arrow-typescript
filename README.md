@@ -69,6 +69,12 @@ console.log(readings.getChild('price')?.get(0)); // 1299n represents 12.99
 
 ## Work with repeated strings
 
+Plain UTF-8 and Large UTF-8 vectors reuse decoded labels during scans.
+Each vector can cache up to 128 strings of 4–64 bytes each. The cache starts
+after several reads and releases its entries when the initial scan finds
+few repeats. Numeric and Boolean vectors read their typed values and bitmaps
+directly through the same `get(i)` API.
+
 `dictionaryFromArray` stores distinct strings once. A `DictionaryVector`
 resolves codes on access and caches decoded strings in small dictionaries.
 Use `.indicesOf(value)` for matching row positions, `.indices` for the code

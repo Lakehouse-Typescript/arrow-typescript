@@ -1,0 +1,84 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  Table, Vector, tableFromArrays, tableFromIPC, tableToIPC, timestamp, vectorFromArray,
+  vectorFromBuffers, vectorFromUtf8,
+} from 'arrow-typescript';
+
+for (const type of ['utf8', 'largeUtf8']) {
+  test(type + ' scans preserve colliding labels, slices and arbitrary read order', () => {
+    const labels = ['aa00zz', 'ab00zz', 'aa01zz', 'a猫zz', 'a犬zz', '\ufeffABC', '\x00\x00\x00\x00',
+      '', null, '東京', 'a'.repeat(64), 'b'.repeat(65), '🦊'];
+    const values = Array.from({ length: 1024 }, (_, i) => labels[Math.floor(i / 4) % labels.length]);
+    const v = vectorFromArray(values, type);
+    const table = tableFromArrays({ v });
+    const read = tableFromIPC(tableToIPC(table)).getChild('v');
+    for (const column of [v, read, v.slice(7, -3), read.slice(7, -3).compact()]) {
+      const expected = column.length === values.length ? values : values.slice(7, -3);
+      Object.freeze(column);
+      assert.deepEqual(column.toArray(), expected);
+      for (let i = 0; i < expected.length; i++) {
+        const index = (i * 241) % expected.length;
+        assert.equal(column.get(index), expected[index]);
+      }
+      assert.deepEqual([...column], expected);
+    }
+  });
+}
+
+test('packed UTF-8 validates unseen bytes even when a matching label is cached', () => {
+  const valueOffsets = Int32Array.from({ length: 257 }, (_, i) => i * 6);
+  const data = new TextEncoder().encode('abcxyz'.repeat(256));
+  data[200 * 6 + 2] = 0xff;
+  const v = vectorFromUtf8({ valueOffsets, data });
+  for (let i = 0; i < 200; i++) assert.equal(v.get(i), 'abcxyz');
+  assert.throws(() => v.get(200), TypeError);
+  assert.equal(v.get(201), 'abcxyz');
+  assert.throws(() => v.get(200), TypeError);
+});
+
+test('unique strings and repeated values across chunks retain their own bytes', () => {
+  const rows = Array.from({ length: 2048 }, (_, i) => i < 1024 ? 'item-' + i : 'same');
+  const left = tableFromArrays({ text: rows.slice(0, 1024) });
+  const right = tableFromArrays({ text: rows.slice(1024) });
+  const chunks = new Table(left.schema, [...left.batches, ...right.batches]).getChild('text');
+  for (const vector of [chunks, chunks.compact(), vectorFromArray(rows)]) {
+    assert.deepEqual(vector.toArray(), rows);
+    assert.deepEqual(vector.slice(511).toArray(), rows.slice(511));
+  }
+});
+
+test('dense and nullable scalar scans preserve nested slice offsets and bounds', () => {
+  for (const [type, convert] of [
+    ['int32', Number], ['float64', n => n / 8], ['bool', n => n % 3 === 0], ['float16', Number],
+    ['uint64', n => (1n << 63n) + BigInt(n)], [timestamp('ns'), n => -(1n << 60n) + BigInt(n)],
+    ['date32', Number], [{ kind: 'time', unit: 'us' }, BigInt], ['utf8', n => 'scan-' + n],
+  ]) {
+    for (const every of [0, 1, 2, 17, 37]) {
+      const rows = Array.from({ length: 97 }, (_, i) => every && i % every === 0 ? null : convert(i));
+      const source = vectorFromArray(rows, type);
+      const sliced = source.slice(3, 91).slice(6, -1);
+      const joined = Vector.concat(type, [sliced.slice(0, 27), sliced.slice(27)]);
+      const bytes = tableToIPC(tableFromArrays({ sliced }), 'file');
+      const decoded = tableFromIPC(bytes).getChild('sliced');
+      for (const vector of [sliced, joined, sliced.compact(), decoded]) {
+        assert.ok(vector instanceof Vector);
+        assert.deepEqual(vector.toArray(), rows.slice(9, 90));
+        for (const i of [-1, 0.25, NaN, Infinity, '1', vector.length, 2 ** 32]) assert.equal(vector.get(i), null);
+      }
+    }
+  }
+});
+
+test('null-free subranges keep numeric offsets and edge values on unaligned buffers', () => {
+  const expected = [-0, NaN, -Infinity, Infinity, 5.5];
+  const bytes = new Uint8Array(1 + 8 * 7);
+  const view = new DataView(bytes.buffer, 1);
+  expected.forEach((value, i) => view.setFloat64((i + 1) * 8, value, true));
+  const v = vectorFromBuffers('float64', { length: 7, data: bytes.subarray(1), nullBitmap: Uint8Array.of(0x3e) });
+  assert.deepEqual(v.toArray(), [null, ...expected, null]);
+  const dense = v.slice(1, -1);
+  assert.equal(dense.nullCount, 0);
+  assert.deepEqual(dense.toArray(), expected);
+  assert.deepEqual(dense.compact().toArray(), expected);
+});

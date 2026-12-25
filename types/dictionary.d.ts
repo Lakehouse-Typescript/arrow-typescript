@@ -1,6 +1,6 @@
 import { DeferredVector } from './deferred.js';
 import { type DataType, type TypedArray, type ValueOf } from './schema.js';
-import { Vector } from './vector.js';
+import { type Vector } from './vector.js';
 export declare function indexData(indices: Vector): TypedArray;
 export declare class DictionaryVector<T extends DataType = DataType> extends DeferredVector<T> {
     readonly indices: Vector;

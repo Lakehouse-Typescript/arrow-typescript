@@ -16,6 +16,35 @@ export function decodeUtf8(data: Uint8Array, start: number, end: number) {
   return decoder.decode(data.subarray(start, end));
 }
 
+// Repeated labels often arrive as plain UTF-8. Keep a small direct-mapped
+// cache and compare the bytes on every hit, including colliding prefixes.
+const cacheSize = 128;
+export class Utf8Cache {
+  private readonly starts = new Float64Array(cacheSize);
+  private readonly lengths = new Uint8Array(cacheSize);
+  private readonly values: string[] = [];
+  hits = 0;
+
+  read(data: Uint8Array, start: number, end: number): string {
+    const length = end - start;
+    const slot = (data[start]! * 31 + data[end - 2]! * 13 + data[end - 1]! + length) & (cacheSize - 1);
+    if (this.lengths[slot] === length) {
+      const previous = this.starts[slot]!;
+      let i = 0;
+      while (i < length && data[previous + i] === data[start + i]) i++;
+      if (i === length) {
+        this.hits++;
+        return this.values[slot]!;
+      }
+    }
+    const value = decodeUtf8(data, start, end);
+    this.starts[slot] = start;
+    this.lengths[slot] = length;
+    this.values[slot] = value;
+    return value;
+  }
+}
+
 function byteLength(text: string) {
   let length = text.length;
   for (let i = 0; i < text.length; ++i) {

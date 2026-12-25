@@ -1,7 +1,7 @@
 import { bit } from './bitmap.js';
 import { DeferredVector } from './deferred.js';
 import { numericArrays, type DataType, type NumericType, type TypedArray, type ValueOf } from './schema.js';
-import { Vector, vectorFromArray } from './vector.js';
+import { makeVector, type Vector, vectorFromArray } from './vector.js';
 
 export function indexData(indices: Vector): TypedArray {
   const type = indices.type;
@@ -119,7 +119,7 @@ export function dictionaryFromArray(values: readonly (string | null | undefined)
     codes[i] = code;
   }
   if (validity && (values.length & 7)) validity[validity.length - 1]! &= (1 << (values.length & 7)) - 1;
-  const indices = new Vector('uint32', {
+  const indices = makeVector('uint32', {
     length: codes.length, nullCount, buffers: [validity ?? new Uint8Array(), new Uint8Array(codes.buffer)], children: [],
   });
   return new DictionaryVector(indices, vectorFromArray(distinct, 'utf8'));

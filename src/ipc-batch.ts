@@ -6,7 +6,7 @@ import type { Compression } from './ipc-options.js';
 import { check, decodeSchema, size, view, type Meta } from './ipc-metadata.js';
 import { equal, field, numericArrays, offsetWidth, physical, schema, type Field, type Metadata, type Schema } from './schema.js';
 import { RecordBatch } from './table.js';
-import { Vector, vectorFromArray } from './vector.js';
+import { makeVector, type Vector, vectorFromArray } from './vector.js';
 
 const empty = new Uint8Array();
 const discard = { schema: schema([]), slots: [-1] };
@@ -224,7 +224,7 @@ export class BatchReader {
         }
       }
       if (skip) return;
-      const result = new Vector(type, { length, nullCount, buffers: data, children });
+      const result = makeVector(type, { length, nullCount, buffers: data, children });
       if (!dictionary) return result;
       const values = this.values.get(dictionary.id);
       check(values || nullCount === length, 'missing dictionary');

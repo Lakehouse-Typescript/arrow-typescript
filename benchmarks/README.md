@@ -1,7 +1,7 @@
 # Benchmarks
 
 The [60 weighted workflows](WORKFLOWS.md) describe the broader performance
-priorities. These three local suites cover 18 of them. Reference packages live
+priorities. These three local suites cover 20 of them. Reference packages live
 outside this project. The default build and tests use Node.js alone.
 
 ## Run locally
@@ -33,6 +33,44 @@ reports median and p95 milliseconds per operation as JSON lines. The default
 is 11 measured rounds. Short operations repeat within a round. Each sample
 checks a result against the other implementations. Full input comparisons
 and verification of serialized data run outside the timer.
+
+## Full scans with specialized vector readers
+
+Run the two suites above with `git archive 391f3b8` in the baseline setup
+to compare against the previous reader. These medians come from 21 rounds
+on a shared Linux machine using Node.js 24.16.0, Apache Arrow JS 21.2.0 and
+iceberg-typescript `01cb1f5c`. The speedup divides the previous reader's
+time by the new reader's time. Treat small differences as ties.
+
+The first two rows include opening an Iceberg IPC stream and reading every
+value in ten batches of 10,000 rows. The fields are an Int32 ID, a nullable
+city chosen from four labels, a nullable Float64 amount and a Boolean flag.
+Parquet scanning and stream generation finish before the timer starts.
+
+The Int32 scan reads one million values across ten batches. Other scalar
+scans read 100,000 values each. The numeric and Boolean cases reuse an open
+vector. The three text cases open a fresh plain UTF-8 IPC stream on every
+round. They contain 20 distinct ASCII labels, unique identifiers or 100
+distinct multilingual labels, with a null every 17 rows.
+
+| Workflow | Current ms | Previous ms | Apache JS ms | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| dictionary/full | 3.941 | 5.635 | 17.082 | 1.43× |
+| utf8/full | 5.285 | 12.404 | 28.269 | 2.35× |
+| int32/scan | 5.582 | 8.818 | 18.273 | 1.58× |
+| utf8/scan-repeated | 2.892 | 5.239 | 14.046 | 1.81× |
+| utf8/scan-unique | 10.793 | 10.639 | 13.795 | 0.99× |
+| utf8/scan-unicode | 5.694 | 17.475 | 18.979 | 3.07× |
+| int32/scan-dense | 0.690 | 0.962 | 2.432 | 1.39× |
+| int32/scan-null-every-17 | 1.017 | 1.231 | 3.898 | 1.21× |
+| int32/scan-null-every-2 | 0.970 | 1.071 | 3.751 | 1.10× |
+| bool/scan-dense | 1.619 | 1.974 | 2.899 | 1.22× |
+| bool/scan-null-every-17 | 1.650 | 1.937 | 4.518 | 1.17× |
+| bool/scan-null-every-2 | 1.594 | 1.873 | 4.450 | 1.18× |
+
+The largest gains came from reusing repeated strings. Unique identifiers
+performed about the same in both builds. The [workflow list](WORKFLOWS.md)
+tracks nullable numeric and packed Boolean scans as workflows 5 and 38.
 
 ## Reading two of 24 columns
 
