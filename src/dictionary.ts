@@ -1,0 +1,126 @@
+import { bit } from './bitmap.js';
+import { DeferredVector } from './deferred.js';
+import { numericArrays, type DataType, type NumericType, type TypedArray, type ValueOf } from './schema.js';
+import { Vector, vectorFromArray } from './vector.js';
+
+export function indexData(indices: Vector): TypedArray {
+  const type = indices.type;
+  if (typeof type !== 'string' || !Object.hasOwn(numericArrays, type) || type.startsWith('float')) {
+    throw new TypeError('Dictionary indices must be integers');
+  }
+  const Ctor: new (buffer: ArrayBufferLike, start: number, length: number) => TypedArray = numericArrays[type as NumericType];
+  const width = numericArrays[type as NumericType].BYTES_PER_ELEMENT;
+  const bytes = indices.buffers[1]!;
+  const start = bytes.byteOffset + indices.offset * width;
+  if (start % width) {
+    const copy = new Uint8Array(bytes.subarray(indices.offset * width, (indices.offset + indices.length) * width));
+    return new Ctor(copy.buffer, 0, indices.length);
+  }
+  return new Ctor(bytes.buffer, start, indices.length);
+}
+
+// Validate codes once, without expanding the values or allocating a row array.
+// Null slots may contain arbitrary bits, including out-of-range codes.
+function validateCodes(codes: TypedArray, indices: Vector, values: Vector) {
+  let nulls = indices.nullCount;
+  const limit = values.length;
+  const nullable = values.nullCount > 0;
+  for (let i = 0; i < codes.length; i++) {
+    const code = Number(codes[i]);
+    if (code < 0 || code >= limit) {
+      if (!indices.isValid(i)) continue;
+      throw new RangeError('Invalid Arrow IPC: dictionary index out of bounds');
+    }
+    if (nullable && !values.isValid(code) && indices.isValid(i)) nulls++;
+  }
+  return nulls;
+}
+
+export class DictionaryVector<T extends DataType = DataType> extends DeferredVector<T> {
+  readonly indices: Vector;
+  readonly dictionary: Vector<T>;
+  private readonly codes: TypedArray;
+  private readonly validity: Uint8Array | undefined;
+  private readonly strings: (string | undefined)[] | undefined;
+
+  constructor(indices: Vector, dictionary: Vector<T>) {
+    const codes = indexData(indices);
+    super(dictionary.type, indices.length, validateCodes(codes, indices, dictionary));
+    this.indices = indices;
+    this.codes = codes;
+    this.dictionary = dictionary;
+    this.validity = indices.nullCount ? indices.buffers[0] : undefined;
+    // Cache only immutable strings. Keep high-cardinality dictionaries bounded.
+    if ((dictionary.type === 'utf8' || dictionary.type === 'largeUtf8') && dictionary.length <= 65536) {
+      this.strings = [];
+    }
+  }
+
+  override isValid(index: number): boolean {
+    if (!this.indices.isValid(index)) return false;
+    return !this.dictionary.nullCount || this.dictionary.isValid(Number(this.codes[index]));
+  }
+
+  override get(index: number): ValueOf<T> | null {
+    if (!Number.isInteger(index) || index < 0 || index >= this.length) return null;
+    if (this.validity && !bit(this.validity, this.indices.offset + index)) return null;
+    const code = Number(this.codes[index]);
+    const cached = this.strings?.[code];
+    if (cached !== undefined) return cached as ValueOf<T>;
+    const value = this.dictionary.get(code);
+    if (this.strings && typeof value === 'string') this.strings[code] = value;
+    return value;
+  }
+
+  override slice(start = 0, end = this.length): DictionaryVector<T> {
+    return new DictionaryVector(this.indices.slice(start, end), this.dictionary);
+  }
+
+  /** Return matching row positions. Every dictionary entry is compared at most once. */
+  indicesOf(value: ValueOf<T> | null): Uint32Array {
+    const matches = new Uint8Array(this.dictionary.length);
+    for (let i = 0; i < matches.length; i++) matches[i] = +(this.dictionary.get(i) === value);
+    const rows = new Uint32Array(this.length);
+    let count = 0;
+    for (let i = 0; i < this.length; i++) {
+      const valid = !this.validity || bit(this.validity, this.indices.offset + i);
+      if (valid ? matches[Number(this.codes[i])] : value === null) rows[count++] = i;
+    }
+    return rows.subarray(0, count);
+  }
+
+  protected materialize(): Vector<T> {
+    return vectorFromArray(this.toArray(), this.type);
+  }
+}
+
+/** Build a UTF-8 dictionary in first-appearance order. */
+export function dictionaryFromArray(values: readonly (string | null | undefined)[]): DictionaryVector<'utf8'> {
+  const lookup = new Map<string, number>();
+  const distinct: string[] = [];
+  const codes = new Uint32Array(values.length);
+  let validity: Uint8Array | undefined;
+  let nullCount = 0;
+  for (let i = 0; i < values.length; i++) {
+    const item = values[i];
+    if (item == null) {
+      validity ??= new Uint8Array(Math.ceil(values.length / 8)).fill(255);
+      validity[i >>> 3] = validity[i >>> 3]! & ~(1 << (i & 7));
+      nullCount++;
+      continue;
+    }
+    if (typeof item !== 'string') throw new TypeError('Expected a UTF-8 string');
+    let code = lookup.get(item);
+    if (code === undefined) {
+      code = distinct.length;
+      lookup.set(item, code);
+      distinct.push(item);
+    }
+    codes[i] = code;
+  }
+  if (validity && (values.length & 7)) validity[validity.length - 1]! &= (1 << (values.length & 7)) - 1;
+  const indices = new Vector('uint32', {
+    length: codes.length, nullCount, buffers: [validity ?? new Uint8Array(), new Uint8Array(codes.buffer)], children: [],
+  });
+  return new DictionaryVector(indices, vectorFromArray(distinct, 'utf8'));
+}

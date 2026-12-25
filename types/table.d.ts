@@ -21,6 +21,7 @@ export declare class Table implements Iterable<Row> {
     readonly numRows: number;
     readonly numCols: number;
     private readonly ends;
+    private readonly columnViews;
     readonly schema: Schema;
     readonly batches: readonly RecordBatch[];
     readonly fileMetadata: Metadata;

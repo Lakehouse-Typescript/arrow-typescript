@@ -7,6 +7,7 @@ export declare function bytesOf(array: ArrayBufferView): Uint8Array;
 export declare function property(row: unknown, name: string): unknown;
 export declare function isRow(value: unknown): value is Record<string, unknown>;
 export interface Layout {
+    deferred?: true;
     length: number;
     nullCount: number;
     buffers: readonly Uint8Array[];
@@ -15,8 +16,9 @@ export interface Layout {
 export declare class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T> | null> {
     readonly length: number;
     readonly nullCount: number;
-    readonly buffers: readonly Uint8Array[];
-    readonly children: readonly Vector[];
+    private readonly layout;
+    get buffers(): readonly Uint8Array[];
+    get children(): readonly Vector[];
     private readonly numbers?;
     private readonly offsets?;
     readonly type: T;
@@ -39,4 +41,12 @@ export declare class Vector<T extends DataType = DataType> implements Iterable<V
 export declare function sliceBounds(length: number, start: number, end: number): [number, number];
 export declare function vectorFromArray<const T extends DataType>(values: Values, type: T): Vector<T>;
 export declare function vectorFromArray<A extends Values>(values: A): Vector<InferredType<A>>;
+/** Adopt packed UTF-8 offsets, payload and validity bits without copying them. */
+export declare function vectorFromUtf8(input: {
+    valueOffsets: Int32Array;
+    data: Uint8Array;
+    nullBitmap?: Uint8Array;
+    length?: number;
+    nullCount?: number;
+}): Vector<'utf8'>;
 export {};

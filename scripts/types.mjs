@@ -9,7 +9,7 @@ const declaration = path => readFileSync(path, 'utf8').replace(/"([a-zA-Z0-9]+)"
 const temp = mkdtempSync(join(tmpdir(), 'arrow-types-'));
 try {
   execFileSync(process.env.TSC ?? 'tsc', ['-p', 'tsconfig.json', '--emitDeclarationOnly', '--outDir', temp], { stdio: 'inherit' });
-  for (const name of ['index', 'schema', 'vector', 'table', 'ipc-read', 'ipc-write', 'ipc-options']) {
+  for (const name of ['index', 'schema', 'vector', 'table', 'ipc-read', 'ipc-write', 'ipc-options', 'chunked', 'deferred', 'dictionary']) {
     const file = name + '.d.ts';
     const generated = join(temp, file);
     const target = join('types', file);

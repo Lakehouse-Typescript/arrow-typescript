@@ -1,3 +1,5 @@
+import { countValid } from './bitmap.js';
+import { DictionaryVector } from './dictionary.js';
 import { decompress } from './compression.js';
 import type { Compression } from './ipc-options.js';
 import { check, decodeSchema, size, view, type Meta } from './ipc-metadata.js';
@@ -83,9 +85,7 @@ export class BatchReader {
         const validity = nextBuffer(nullCount ? bitmapSize : 0);
         if (validity.length) {
           check(validity.length >= bitmapSize, 'short validity bitmap');
-          let missing = 0;
-          for (let i = 0; i < length; ++i) if (!(validity[i >> 3]! & (1 << (i & 7)))) ++missing;
-          check(missing === nullCount, 'inconsistent validity bitmap');
+          check(length - countValid(validity, 0, length) === nullCount, 'inconsistent validity bitmap');
         }
         data.push(validity);
         const numeric = physical(type);
@@ -122,12 +122,7 @@ export class BatchReader {
       if (!dictionary) return result;
       const values = this.values.get(dictionary.id);
       check(values || nullCount === length, 'missing dictionary');
-      return vectorFromArray(Array.from(result, index => {
-        if (index === null) return null;
-        const i = Number(index);
-        check(Number.isSafeInteger(i) && i >= 0 && i < values!.length, 'dictionary index out of bounds');
-        return values!.get(i);
-      }), f.type);
+      return new DictionaryVector(result, values ?? vectorFromArray([], f.type));
     };
     const columns = s.fields.map(f => read(f, rows));
     check(node === nodes.length && buffer === buffers.length, 'unexpected field nodes or buffers');

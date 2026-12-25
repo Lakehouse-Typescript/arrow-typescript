@@ -1,3 +1,5 @@
+import { decodeUtf8, packBytes } from './utf8.js';
+import { appendBits, bit, countValid, setBit } from './bitmap.js';
 import { halfBits, halfNumber } from './float16.js';
 import {
   equal, field, list, numericArrays, offsetWidth, physical, struct, validateType,
@@ -14,15 +16,7 @@ type InferredType<A extends Values> =
   A extends readonly (string | null | undefined)[] ? 'utf8' :
   A extends readonly (Uint8Array | null | undefined)[] ? 'binary' : DataType;
 
-const encoder = new TextEncoder();
-const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const empty = new Uint8Array();
-const bit = (bytes: Uint8Array, i: number) => !!(bytes[i >> 3]! & (1 << (i & 7)));
-function setBit(bytes: Uint8Array, i: number) {
-  const index = i >> 3;
-  bytes[index] = bytes[index]! | (1 << (i & 7));
-}
-
 export function bytesOf(array: ArrayBufferView): Uint8Array {
   return new Uint8Array(array.buffer, array.byteOffset, array.byteLength);
 }
@@ -59,6 +53,7 @@ function numericValues(type: NumericType, values: Values): TypedArray {
   const Ctor = numericArrays[type];
   if (values instanceof Ctor) return values;
   const data = new Ctor(values.length);
+  const integer = !type.startsWith('float');
   for (let i = 0; i < values.length; ++i) {
     const value = values[i];
     if (value == null) continue;
@@ -69,7 +64,7 @@ function numericValues(type: NumericType, values: Values): TypedArray {
       if (typeof value !== 'number') throw new TypeError('Expected number for ' + type);
       data[i] = value;
     }
-    if (!type.startsWith('float') && data[i] !== value) throw new RangeError('Value out of range for ' + type);
+    if (integer && data[i] !== value) throw new RangeError('Value out of range for ' + type);
   }
   return data;
 }
@@ -94,11 +89,13 @@ function build(type: DataType, values: Values): Layout {
   let nullCount = 0;
   let valid = empty;
   if (Array.isArray(values)) {
-    for (let i = 0; i < length; i++) if (values[i] == null) ++nullCount;
-    if (nullCount) {
-      valid = new Uint8Array(Math.ceil(length / 8));
-      for (let i = 0; i < length; i++) if (values[i] != null) setBit(valid, i);
+    for (let i = 0; i < length; i++) {
+      if (values[i] != null) continue;
+      if (!nullCount) valid = new Uint8Array(Math.ceil(length / 8)).fill(255);
+      valid[i >>> 3] = valid[i >>> 3]! & ~(1 << (i & 7));
+      nullCount++;
     }
+    if (nullCount && (length & 7)) valid[valid.length - 1] = valid[valid.length - 1]! & ((1 << (length & 7)) - 1);
   }
   const buffers: Uint8Array[] = [valid];
   const children: Vector[] = [];
@@ -123,15 +120,7 @@ function build(type: DataType, values: Values): Layout {
     }
     buffers.push(bits);
   } else if (typeof type === 'string' && offsetWidth(type)) {
-    const parts = Array.from(values as readonly unknown[], value => {
-      if (value == null) return empty;
-      if ((type === 'utf8' || type === 'largeUtf8') && typeof value === 'string') return encoder.encode(value);
-      if ((type === 'binary' || type === 'largeBinary') && value instanceof Uint8Array) return value;
-      throw new TypeError('Expected ' + type);
-    });
-    const offsets = offsetsFor(parts.map(part => part.length), offsetWidth(type));
-    const data = new Uint8Array(Number(offsets[length]!));
-    parts.forEach((part, i) => data.set(part, Number(offsets[i])));
+    const { offsets, data } = packBytes(values, type === 'utf8' || type === 'largeUtf8', offsetWidth(type) === 8);
     buffers.push(bytesOf(offsets), data);
   } else if (typeof type === 'object') {
     switch (type.kind) {
@@ -204,6 +193,7 @@ function build(type: DataType, values: Values): Layout {
 }
 
 export interface Layout {
+  deferred?: true;
   length: number;
   nullCount: number;
   buffers: readonly Uint8Array[];
@@ -218,15 +208,16 @@ function bitmapRange(bytes: Uint8Array, offset: number, length: number) {
   if (!length) return empty;
   if (offset % 8 === 0 && length % 8 === 0) return bytes.subarray(offset / 8, (offset + length) / 8);
   const result = new Uint8Array(Math.ceil(length / 8));
-  for (let i = 0; i < length; ++i) if (bit(bytes, offset + i)) setBit(result, i);
+  appendBits(result, 0, bytes, offset, length);
   return result;
 }
 
 export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T> | null> {
   readonly length: number;
   readonly nullCount: number;
-  readonly buffers: readonly Uint8Array[];
-  readonly children: readonly Vector[];
+  private readonly layout: Layout;
+  get buffers(): readonly Uint8Array[] { return this.layout.buffers; }
+  get children(): readonly Vector[] { return this.layout.children; }
   private readonly numbers?: TypedArray;
   private readonly offsets?: Int32Array | BigInt64Array;
 
@@ -241,8 +232,8 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
     this.isSlice = isSlice;
     this.length = layout.length;
     this.nullCount = layout.nullCount;
-    this.buffers = layout.buffers;
-    this.children = layout.children;
+    this.layout = layout;
+    if (layout.deferred) return;
     const numeric = physical(type);
     if (numeric) {
       const Ctor: new (buffer: ArrayBufferLike, offset: number, length: number) => TypedArray = numericArrays[numeric];
@@ -266,14 +257,19 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
   }
 
   get(index: number): ValueOf<T> | null {
-    if (!this.isValid(index)) return null;
-    return this.value(this.offset + index) as ValueOf<T>;
+    if (!Number.isInteger(index) || index < 0 || index >= this.length || this.type === 'null') return null;
+    const i = this.offset + index;
+    if (this.nullCount && !bit(this.layout.buffers[0]!, i)) return null;
+    if (this.numbers) {
+      const n = this.numbers[i]!;
+      return (this.type === 'float16' ? halfNumber(Number(n)) : n) as ValueOf<T>;
+    }
+    if (this.type === 'bool') return bit(this.layout.buffers[1]!, i) as ValueOf<T>;
+    return this.value(i) as ValueOf<T>;
   }
 
   private value(i: number): unknown {
-    if (this.numbers) return this.type === 'float16' ? halfNumber(Number(this.numbers[i])) : this.numbers[i];
     const type = this.type;
-    if (type === 'bool') return bit(this.buffers[1]!, i);
     if (typeof type === 'object' && type.kind === 'fixedSizeList') {
       return Array.from({ length: type.size }, (_, j) => this.children[0]!.get(i * type.size + j));
     }
@@ -289,8 +285,8 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
         }
         return items;
       }
-      const bytes = this.buffers[2]!.subarray(start, end);
-      return type === 'utf8' || type === 'largeUtf8' ? decoder.decode(bytes) : bytes;
+      const data = this.buffers[2]!;
+      return type === 'utf8' || type === 'largeUtf8' ? decodeUtf8(data, start, end) : data.subarray(start, end);
     }
     if (typeof type === 'object') {
       if (type.kind === 'struct') return Object.fromEntries(type.fields.map((f, k) => [f.name, this.children[k]!.get(i)]));
@@ -310,7 +306,7 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
     const [first, last] = sliceBounds(this.length, start, end);
     let nullCount = 0;
     if (this.nullCount === this.length) nullCount = last - first;
-    else if (this.nullCount) for (let i = first; i < last; ++i) if (!this.isValid(i)) nullCount++;
+    else if (this.nullCount) nullCount = last - first - countValid(this.buffers[0]!, this.offset + first, last - first);
     return new Vector(this.type, {
       length: last - first, nullCount, buffers: this.buffers, children: this.children,
     }, this.offset + first, true);
@@ -336,14 +332,14 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
     if (length > 0x7fffffff) throw new RangeError('Combined column exceeds int32 length');
     if (parts.length === 0) return vectorFromArray([], type);
     if (parts.length === 1) return parts[0]!;
+    if (parts.some(part => part.layout.deferred)) parts = parts.map(part => part.layout.deferred ? part.compact() : part);
     const buffers: Uint8Array[] = [], children: Vector[] = [];
     function bitmap(validity: boolean) {
       const bytes = new Uint8Array(Math.ceil(length / 8));
       let base = 0;
       for (const part of parts) {
-        for (let i = 0; i < part.length; ++i) {
-          if (validity ? part.isValid(i) : bit(part.buffers[1]!, part.offset + i)) setBit(bytes, base + i);
-        }
+        const source = validity ? (part.nullCount ? part.buffers[0] : undefined) : part.buffers[1];
+        appendBits(bytes, base, source, part.offset, part.length);
         base += part.length;
       }
       return bytes;
@@ -431,7 +427,11 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
   *[Symbol.iterator](): IterableIterator<ValueOf<T> | null> {
     for (let i = 0; i < this.length; i++) yield this.get(i);
   }
-  toArray(): (ValueOf<T> | null)[] { return Array.from(this); }
+  toArray(): (ValueOf<T> | null)[] {
+    const values = new Array<ValueOf<T> | null>(this.length);
+    for (let i = 0; i < values.length; i++) values[i] = this.get(i);
+    return values;
+  }
 }
 
 export function sliceBounds(length: number, start: number, end: number): [number, number] {
@@ -451,4 +451,26 @@ export function vectorFromArray(values: Values, type?: DataType): Vector {
   if (type === undefined) type = infer(values);
   validateType(type);
   return new Vector(type, build(type, values));
+}
+
+/** Adopt packed UTF-8 offsets, payload and validity bits without copying them. */
+export function vectorFromUtf8(input: {
+  valueOffsets: Int32Array; data: Uint8Array; nullBitmap?: Uint8Array; length?: number; nullCount?: number;
+}): Vector<'utf8'> {
+  const { valueOffsets, data, nullBitmap = empty, length = valueOffsets.length - 1 } = input;
+  if (!(valueOffsets instanceof Int32Array) || !(data instanceof Uint8Array) || !(nullBitmap instanceof Uint8Array) ||
+      !Number.isInteger(length) || length < 0 || length >= valueOffsets.length ||
+      (nullBitmap.length && nullBitmap.length * 8 < length)) throw new RangeError('Invalid packed UTF-8 buffers');
+  let previous = 0;
+  for (let i = 0; i <= length; i++) {
+    const offset = valueOffsets[i]!;
+    if (offset < previous || offset > data.length) throw new RangeError('Invalid UTF-8 offset');
+    previous = offset;
+  }
+  const nullCount = nullBitmap.length ? length - countValid(nullBitmap, 0, length) : 0;
+  if (input.nullCount !== undefined && input.nullCount !== nullCount) throw new RangeError('Invalid UTF-8 null count');
+  return new Vector('utf8', {
+    length, nullCount, children: [],
+    buffers: [nullBitmap.subarray(0, Math.ceil(length / 8)), bytesOf(valueOffsets.subarray(0, length + 1)), data.subarray(0, previous)],
+  });
 }

@@ -1,3 +1,4 @@
+import { ChunkedVector } from './chunked.js';
 import { checkMetadata, equal, field, schema, type Metadata, type Schema } from './schema.js';
 import { isRow, property, sliceBounds, Vector, vectorFromArray, type Values } from './vector.js';
 
@@ -49,7 +50,14 @@ export class RecordBatch implements Iterable<Row> {
   }
   get(index: number): Row | null {
     if (!Number.isInteger(index) || index < 0 || index >= this.numRows) return null;
-    return Object.fromEntries(this.schema.fields.map((f, i) => [f.name, this.columns[i]!.get(index)]));
+    const row: Row = {};
+    for (let i = 0; i < this.numCols; ++i) {
+      const name = this.schema.fields[i]!.name;
+      const value = this.columns[i]!.get(index);
+      if (name === '__proto__') Object.defineProperty(row, name, { value, enumerable: true, writable: true, configurable: true });
+      else row[name] = value;
+    }
+    return row;
   }
   select(names: readonly string[]): RecordBatch {
     const positions = indices(this.schema, names);
@@ -82,6 +90,7 @@ export class Table implements Iterable<Row> {
   readonly numRows: number;
   readonly numCols: number;
   private readonly ends: number[] = [];
+  private readonly columnViews: Vector[] = [];
 
   readonly schema: Schema;
   readonly batches: readonly RecordBatch[];
@@ -117,7 +126,7 @@ export class Table implements Iterable<Row> {
     const i = this.schema.fields.findIndex(f => f.name === name);
     if (i < 0) return null;
     if (this.batches.length === 1) return this.batches[0]!.columns[i]!;
-    return Vector.concat(this.schema.fields[i]!.type, this.batches.map(b => b.columns[i]!));
+    return this.columnViews[i] ??= new ChunkedVector(this.schema.fields[i]!.type, this.batches.map(b => b.columns[i]!));
   }
   select(names: readonly string[]): Table {
     return new Table(selectSchema(this.schema, indices(this.schema, names)), this.batches.map(b => b.select(names)), this.fileMetadata);
@@ -150,7 +159,9 @@ export function tableFromArrays(input: Columns, expected?: Schema): Table {
 
 export function tableFromRows(rows: readonly Row[], expected?: Schema): Table {
   if (!rows.every(isRow)) throw new TypeError('Expected an array of row objects');
-  const names = expected?.fields.map(f => f.name) ?? [...new Set(rows.flatMap(row => Object.keys(row)))];
+  const keys = new Set<string>();
+  if (!expected) for (const row of rows) for (const key of Object.keys(row)) keys.add(key);
+  const names = expected?.fields.map(f => f.name) ?? [...keys];
   if (!names.length) {
     const s = expected ?? schema([]);
     return new Table(s, [new RecordBatch(s, [], rows.length)]);
