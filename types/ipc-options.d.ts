@@ -1,6 +1,8 @@
 export type Compression = 'lz4' | 'zstd';
 export interface IPCWriteOptions {
     compression?: Compression;
+    /** Top-level UTF-8 fields to encode. Use [] for plain output. */
+    dictionaryColumns?: readonly string[];
 }
 export interface IPCReadOptions {
     /** Limit for one message header or file footer. */

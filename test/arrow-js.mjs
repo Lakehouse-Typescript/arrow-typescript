@@ -1,10 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { field, list, schema, struct, tableFromIPC, tableFromRows, tableToIPC } from 'arrow-typescript';
+import { dictionaryFromArray, tableFromArrays, field, list, schema, struct, tableFromIPC, tableFromRows, tableToIPC } from 'arrow-typescript';
 
 const arrow = await import(process.env.ARROW_JS ? pathToFileURL(process.env.ARROW_JS).href : 'apache-arrow');
 for (const format of ['file', 'stream']) {
+  test('Apache Arrow JS reads ' + format + ' with reordered UTF-8 dictionaries and a delta', () => {
+    const data = city => tableFromArrays({ city: dictionaryFromArray(city) });
+    const source = data(['a', null, 'b']).concat(data(['b', 'c', 'a']));
+    const column = arrow.tableFromIPC(tableToIPC(source, format)).getChild('city');
+    assert.ok(arrow.DataType.isDictionary(column.type));
+    assert.deepEqual([...column], ['a', null, 'b', 'b', 'c', 'a']);
+  });
+
   test(format + ' reads Apache Arrow JS dictionaries and signed integers', () => {
     const input = arrow.tableFromArrays({ text: ['b', 'a', null, 'b'], n: new Int32Array([1, -2, 3, 4]) });
     assert.equal(arrow.DataType.isDictionary(input.getChild('text').type), true);

@@ -99,10 +99,18 @@ export class BatchReader {
           data.push(bytes);
           const positions = view(bytes);
           let last = 0;
-          for (let i = 0; i <= length; i++) {
-            const current = width === 8 ? size(positions.getBigInt64(i * 8, true)) : positions.getInt32(i * 4, true);
-            check(current >= last, 'negative or decreasing offset');
-            last = current;
+          if (width === 4) {
+            for (let i = 0; i <= length; i++) {
+              const current = positions.getInt32(i * 4, true);
+              if (current < last) check(false, 'negative or decreasing offset');
+              last = current;
+            }
+          } else {
+            for (let i = 0; i <= length; i++) {
+              const current = size(positions.getBigInt64(i * 8, true));
+              check(current >= last, 'negative or decreasing offset');
+              last = current;
+            }
           }
           if (typeof type === 'object' && 'child' in type) {
             const child = read(type.child);

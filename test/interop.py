@@ -34,6 +34,10 @@ for fmt in ["file", "stream"]:
         assert actual.schema.equals(schema, check_metadata=True), actual.schema
         assert actual.equals(table), actual
         assert [batch.num_rows for batch in actual.to_batches()] == [2, 1]
+    with open_reader(str(root / ("ts.dict." + fmt))) as reader:
+        labels = reader.read_all().column("label")
+        assert pa.types.is_dictionary(labels.type)
+        assert labels.to_pylist() == ["a", None, "b", "b", "c"]
     with open_writer(str(root / ("py." + fmt)), schema) as writer:
         writer.write_table(table, max_chunksize=2)
     options = pa.ipc.IpcWriteOptions(emit_dictionary_deltas=True)

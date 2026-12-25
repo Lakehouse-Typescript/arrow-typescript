@@ -1,3 +1,4 @@
+import { dictionaryWriters } from './ipc-dictionary.js';
 import { compress } from './compression.js';
 import type { Compression, IPCWriteOptions } from './ipc-options.js';
 import { byte, encode, int, long, references, short, string, structs, table } from './ipc-encode.js';
@@ -5,6 +6,7 @@ import { equal, units, type DataType, type Field, type Metadata, type Schema } f
 import { RecordBatch, Table } from './table.js';
 import type { Vector } from './vector.js';
 
+type Dictionaries = ReturnType<typeof dictionaryWriters>;
 export const magic = new TextEncoder().encode('ARROW1');
 const eos = Uint8Array.of(255, 255, 255, 255, 0, 0, 0, 0);
 const align = (n: number) => Math.ceil(n / 8) * 8;
@@ -55,19 +57,20 @@ function encodeType(type: DataType): [number, ReturnType<typeof table>] {
   }
 }
 
-function encodeField(f: Field): ReturnType<typeof table> {
+function encodeField(f: Field, dictionaryId?: number): ReturnType<typeof table> {
   const type = f.type;
   const [id, value] = encodeType(type);
   const children = typeof type === 'string' ? [] :
     'child' in type ? [type.child] : type.kind === 'struct' ? type.fields : [];
-  return table(string(f.name), byte(+f.nullable), byte(id), value, undefined,
-    references(children.map(encodeField)), metadata(f.metadata));
+  const dictionary = dictionaryId === undefined ? undefined : table(long(dictionaryId), table(int(32), byte(1)));
+  return table(string(f.name), byte(+f.nullable), byte(id), value, dictionary,
+    references(children.map(child => encodeField(child))), metadata(f.metadata));
 }
 
-function encodeSchema(s: Schema, compression?: Compression) {
+function encodeSchema(s: Schema, writers: Dictionaries, compression?: Compression) {
   if (compression !== undefined && compression !== 'lz4' && compression !== 'zstd') throw new TypeError('Invalid IPC compression');
   const features = compression ? structs([2n], 8, (data, pos, feature) => data.setBigInt64(pos, feature, true)) : undefined;
-  return table(undefined, references(s.fields.map(encodeField)), metadata(s.metadata), features);
+  return table(undefined, references(s.fields.map((f, i) => encodeField(f, writers.has(i) ? i : undefined))), metadata(s.metadata), features);
 }
 
 function frame(kind: number, header: ReturnType<typeof table>, size: number, custom: Metadata = {}): Uint8Array {
@@ -79,8 +82,8 @@ function frame(kind: number, header: ReturnType<typeof table>, size: number, cus
   return bytes;
 }
 
-function schemaFrame(s: Schema, compression?: Compression) {
-  return frame(1, encodeSchema(s, compression), 0);
+function schemaFrame(s: Schema, writers: Dictionaries, compression?: Compression) {
+  return frame(1, encodeSchema(s, writers, compression), 0);
 }
 
 type Pair = [number, number];
@@ -91,7 +94,8 @@ function pairs(items: Pair[]) {
   });
 }
 
-function encodeBatch(batch: RecordBatch, compression?: Compression) {
+function encodeBatch(columns: readonly Vector[], rows: number, custom: Metadata, compression?: Compression,
+  dictionary?: { id: number; delta: boolean }) {
   const nodes: Pair[] = [], buffers: Pair[] = [];
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -108,41 +112,64 @@ function encodeBatch(batch: RecordBatch, compression?: Compression) {
     }
     vector.children.forEach(visit);
   }
-  batch.columns.forEach(visit);
+  columns.forEach(visit);
   const codec = compression ? table(byte(compression === 'lz4' ? 0 : 1)) : undefined;
-  const record = table(long(batch.numRows), pairs(nodes), pairs(buffers), codec);
-  return { header: frame(3, record, size, batch.metadata), chunks, size };
+  const record = table(long(rows), pairs(nodes), pairs(buffers), codec);
+  const header = dictionary
+    ? frame(2, table(long(dictionary.id), record, byte(+dictionary.delta)), size)
+    : frame(3, record, size, custom);
+  return { header, chunks, size, dictionary: !!dictionary };
+}
+
+function* messages(batch: RecordBatch, writers: Dictionaries, compression?: Compression) {
+  if (!writers.size) {
+    yield encodeBatch(batch.columns, batch.numRows, batch.metadata, compression);
+    return;
+  }
+  const columns = batch.columns.slice();
+  for (const [id, writer] of writers) {
+    const { indices, values, delta } = writer.encode(columns[id]!);
+    if (values) yield encodeBatch([values], values.length, {}, compression, { id, delta });
+    columns[id] = indices;
+  }
+  yield encodeBatch(columns, batch.numRows, batch.metadata, compression);
 }
 
 interface Block { offset: number; header: number; body: number }
-function footer(s: Schema, blocks: Block[], compression: Compression | undefined, custom: Metadata): Uint8Array {
-  const records = structs(blocks, 24, (view, pos, block) => {
+function blockList(blocks: Block[]) {
+  return structs(blocks, 24, (view, pos, block) => {
     view.setBigInt64(pos, BigInt(block.offset), true);
     view.setInt32(pos + 8, block.header, true);
     view.setBigInt64(pos + 16, BigInt(block.body), true);
   });
-  return encode(table(short(4), encodeSchema(s, compression), undefined, records, metadata(custom)));
+}
+
+function footer(s: Schema, writers: Dictionaries, dicts: Block[], records: Block[],
+  compression: Compression | undefined, custom: Metadata): Uint8Array {
+  return encode(table(short(4), encodeSchema(s, writers, compression),
+    dicts.length ? blockList(dicts) : undefined, blockList(records), metadata(custom)));
 }
 
 export function tableToIPC(table: Table | RecordBatch, format: 'stream' | 'file' = 'stream',
-  { compression }: IPCWriteOptions = {}): Uint8Array {
+  { compression, dictionaryColumns }: IPCWriteOptions = {}): Uint8Array {
   if (format !== 'stream' && format !== 'file') throw new TypeError('Unknown IPC format');
   const chunks: Uint8Array[] = [];
-  const blocks: Block[] = [];
+  const blocks: Block[] = [], dicts: Block[] = [];
+  const batches = table instanceof Table ? table.batches : [table];
+  const writers = dictionaryWriters(table.schema, dictionaryColumns, batches);
   if (format === 'file') chunks.push(magic, new Uint8Array(2));
-  const header = schemaFrame(table.schema, compression);
+  const header = schemaFrame(table.schema, writers, compression);
   chunks.push(header);
   let offset = (format === 'file' ? 8 : 0) + header.length;
-  for (const batch of table instanceof Table ? table.batches : [table]) {
-    const encoded = encodeBatch(batch, compression);
+  for (const batch of batches) for (const encoded of messages(batch, writers, compression)) {
     chunks.push(encoded.header);
     for (const chunk of encoded.chunks) chunks.push(chunk);
-    blocks.push({ offset, header: encoded.header.length, body: encoded.size });
+    (encoded.dictionary ? dicts : blocks).push({ offset, header: encoded.header.length, body: encoded.size });
     offset += encoded.header.length + encoded.size;
   }
   chunks.push(eos);
   if (format === 'file') {
-    const bytes = footer(table.schema, blocks, compression, table instanceof Table ? table.fileMetadata : {});
+    const bytes = footer(table.schema, writers, dicts, blocks, compression, table instanceof Table ? table.fileMetadata : {});
     const length = new Uint8Array(4);
     new DataView(length.buffer).setInt32(0, bytes.length, true);
     chunks.push(bytes, length, magic);
@@ -151,14 +178,16 @@ export function tableToIPC(table: Table | RecordBatch, format: 'stream' | 'file'
 }
 
 export async function* writeIPCStream(
-  schema: Schema, batches: Iterable<RecordBatch> | AsyncIterable<RecordBatch>, { compression }: IPCWriteOptions = {},
+  schema: Schema, batches: Iterable<RecordBatch> | AsyncIterable<RecordBatch>, { compression, dictionaryColumns }: IPCWriteOptions = {},
 ): AsyncGenerator<Uint8Array> {
-  yield schemaFrame(schema, compression);
+  const writers = dictionaryWriters(schema, dictionaryColumns);
+  yield schemaFrame(schema, writers, compression);
   for await (const batch of batches) {
     if (!equal(schema, batch.schema)) throw new TypeError('Record batch schema mismatch');
-    const encoded = encodeBatch(batch, compression);
-    yield encoded.header;
-    yield* encoded.chunks;
+    for (const encoded of messages(batch, writers, compression)) {
+      yield encoded.header;
+      yield* encoded.chunks;
+    }
   }
   yield eos.slice();
 }

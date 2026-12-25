@@ -35,6 +35,10 @@ const table = tableFromRows(rows.slice(0, 2), s).concat(tableFromRows(rows.slice
 const dir = mkdtempSync(join(tmpdir(), 'arrow-interop-'));
 try {
   for (const format of ['file', 'stream']) writeFileSync(join(dir, 'ts.' + format), tableToIPC(table, format));
+  const dict = tableFromArrays({ label: ['a', null, 'b'] }).concat(tableFromArrays({ label: ['b', 'c'] }));
+  for (const format of ['file', 'stream']) {
+    writeFileSync(join(dir, 'ts.dict.' + format), tableToIPC(dict, format, { dictionaryColumns: ['label'], compression: 'lz4' }));
+  }
   const data = tableFromArrays({ repeated: new Int32Array(80000).fill(42), tiny: new Array(80000).fill(null) },
     schema([field('repeated', 'int32'), field('tiny', 'bool')]));
   const tagged = new RecordBatch(data.schema, data.batches[0].columns, 80000, { batch: 'custom' });
