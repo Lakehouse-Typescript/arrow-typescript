@@ -1,6 +1,6 @@
 {
   "name": "arrow-typescript",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Build typed columns, query record batches, and exchange Apache Arrow IPC files and streams in TypeScript and JavaScript.",
   "license": "Apache-2.0",
   "repository": {
@@ -8,8 +8,17 @@
     "url": "git+https://github.com/Lakehouse-Typescript/arrow-typescript.git"
   },
   "homepage": "https://github.com/Lakehouse-Typescript/arrow-typescript#readme",
-  "bugs": { "url": "https://github.com/Lakehouse-Typescript/arrow-typescript/issues" },
-  "keywords": ["typescript", "apache-arrow", "arrow", "columnar", "ipc", "record-batch"],
+  "bugs": {
+    "url": "https://github.com/Lakehouse-Typescript/arrow-typescript/issues"
+  },
+  "keywords": [
+    "typescript",
+    "apache-arrow",
+    "arrow",
+    "columnar",
+    "ipc",
+    "record-batch"
+  ],
   "type": "module",
   "sideEffects": false,
   "engines": {
