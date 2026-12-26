@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DictionaryVector, field, inspectIPCBatches, list, recordBatchFromArrays,
+  DictionaryVector, field, inspectIPCBatches, list, mapType, recordBatchFromArrays,
   tableFromIPC, tableToIPC, union, vectorFromArray, vectorFromBuffers,
 } from '../dist/index.js';
 
@@ -59,3 +59,35 @@ for (const format of ['file', 'stream']) {
     }
   });
 }
+
+test('maps respect sliced entry structs, child offsets and duplicate keys', () => {
+  const type = mapType('utf8', 'int32');
+  const keys = vectorFromArray(['prefix', null, 'a', 'a', 'b', null]).slice(1);
+  const values = vectorFromArray([0, -1, 1, null, 2, -2], 'int32').slice(1);
+  const entries = vectorFromBuffers(type.child.type, { length: 5, children: [keys, values] });
+  const map = vectorFromBuffers(type, {
+    length: 2, valueOffsets: Int32Array.of(0, 2, 3), children: [entries.slice(1, 4)],
+  });
+  const expected = [[['a', 1], ['a', null]], [['b', 2]]];
+  assert.deepEqual(map.toArray(), expected);
+  assert.deepEqual(map.slice(1).get(0), expected[1]);
+  assert.deepEqual(map.slice(1).compact().get(0), expected[1]);
+  for (const format of ['file', 'stream']) {
+    const bytes = tableToIPC(recordBatchFromArrays({ map }), format);
+    assert.deepEqual(tableFromIPC(bytes).getChild('map').toArray(), expected);
+  }
+});
+
+test('map buffers reject null entries and keys within the supplied child', () => {
+  const type = mapType('utf8', 'int32');
+  const wrap = child => vectorFromBuffers(type, {
+    length: 1, valueOffsets: Int32Array.of(0, 1), children: [child],
+  });
+  const entries = vectorFromArray([{ key: 'a', value: 1 }, null], type.child.type);
+  assert.throws(() => wrap(entries.slice(1)), /map entry/);
+  const keys = vectorFromArray(['a', null]);
+  const values = vectorFromArray([null, 2], 'int32');
+  const bad = vectorFromBuffers(type.child.type, { length: 2, children: [keys, values] });
+  assert.throws(() => wrap(bad.slice(1)), /map key/);
+  assert.deepEqual(wrap(bad.slice(0, 1)).get(0), [['a', null]]);
+});

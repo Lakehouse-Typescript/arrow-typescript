@@ -324,7 +324,9 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
         const items = [];
         const child = this.children[0]!;
         if (type.kind === 'map') {
-          for (let j = start; j < end; j++) items.push([child.children[0]!.get(j), child.children[1]!.get(j)]);
+          // Map offsets address the entry struct, which can itself be a slice.
+          const keys = child.children[0]!, values = child.children[1]!;
+          for (let j = start + child.offset; j < end + child.offset; j++) items.push([keys.get(j), values.get(j)]);
         } else {
           for (let j = start; j < end; j++) items.push(child.get(j));
         }
@@ -656,6 +658,14 @@ export function vectorFromBuffers<const T extends DataType>(type: T, input: Vect
       throw new RangeError('Arrow child length mismatch');
     }
     if (type.kind === 'fixedSizeList' && children[0]!.length !== length * type.size) throw new RangeError('Arrow list length mismatch');
+    if (type.kind === 'map') {
+      const entries = children[0]!;
+      if (entries.nullCount) throw new TypeError('Null Arrow map entry');
+      const keys = entries.children[0]!;
+      if (keys.nullCount && keys.slice(entries.offset, entries.offset + entries.length).nullCount) {
+        throw new TypeError('Null Arrow map key');
+      }
+    }
   }
   const result = makeVector(type, { length, nullCount, buffers, children });
   if (offsetWidth(type)) {
