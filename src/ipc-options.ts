@@ -1,3 +1,6 @@
+// Count the root field and every child down to the leaf, as in Arrow C++.
+export const maxNestingDepth = 64;
+
 export type Compression = 'lz4' | 'zstd';
 export interface IPCWriteOptions {
   compression?: Compression;

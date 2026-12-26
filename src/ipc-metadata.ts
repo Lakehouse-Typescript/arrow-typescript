@@ -1,3 +1,4 @@
+import { maxNestingDepth } from './ipc-options.js';
 import {
   decimal, field, schema, timestamp, units, type DataType, type Field, type Metadata, type NumericType,
 } from './schema.js';
@@ -149,7 +150,7 @@ export function decodeSchema(header: Meta) {
   check(header.short(0) === 0, 'unsupported big-endian schema');
   const dictionaries = new Map<Field, Dictionary>();
   function decodeField(t: Meta, depth: number): Field {
-    check(depth < 64, 'schema nesting limit');
+    check(depth < maxNestingDepth, 'schema nesting limit');
     const children = t.tables(5).map(child => decodeField(child, depth + 1));
     const type = decodeType(t.byte(2), t.table(3), children);
     const f = field(t.string(0), type, !!t.byte(1), t.metadata(6));

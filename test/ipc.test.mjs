@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import {
-  decimal, field, fixedSizeList, largeList, list, mapType, readIPCStream, schema, struct, Table, tableFromArrays, tableFromIPC,
+  createIPCMessageWriter, decimal, field, fixedSizeList, largeList, list, mapType, readIPCStream, schema, struct, Table, tableFromArrays, tableFromIPC,
   tableFromRows, tableToIPC, timestamp, vectorFromArray, writeIPCStream,
 } from 'arrow-typescript';
 
@@ -148,4 +148,20 @@ test('Buffer input with a nonzero offset yields native byte views into the origi
   assert.deepEqual(direct, Uint8Array.of(9, 8, 7));
   const [batch] = await Array.fromAsync(readIPCStream([buffer]));
   assert.deepEqual(batch.toArray(), data.toArray());
+});
+
+test('IPC writers and readers agree on the maximum field depth', async () => {
+  let type = 'int32', value = 42;
+  for (let i = 0; i < 63; i++) {
+    type = list(type);
+    value = [value];
+  }
+  const valid = tableFromArrays({ x: [value] }, schema([field('x', type)]));
+  const tooDeep = schema([field('x', list(type))]);
+  for (const format of ['file', 'stream']) {
+    assert.deepEqual(tableFromIPC(tableToIPC(valid, format)).toArray(), [{ x: value }]);
+    assert.throws(() => tableToIPC(new Table(tooDeep, []), format), /schema nesting limit/);
+  }
+  await assert.rejects(writeIPCStream(tooDeep, []).next(), /schema nesting limit/);
+  assert.throws(() => createIPCMessageWriter(tooDeep), /schema nesting limit/);
 });

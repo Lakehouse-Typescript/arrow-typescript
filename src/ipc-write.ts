@@ -1,6 +1,6 @@
 import { dictionaryWriters } from './ipc-dictionary.js';
 import { compress } from './compression.js';
-import type { Compression, IPCWriteOptions } from './ipc-options.js';
+import { maxNestingDepth, type Compression, type IPCWriteOptions } from './ipc-options.js';
 import { byte, encode, int, long, references, short, string, structs, table } from './ipc-encode.js';
 import { equal, units, type DataType, type Field, type Metadata, type Schema } from './schema.js';
 import { RecordBatch, Table } from './table.js';
@@ -60,7 +60,8 @@ function encodeType(type: DataType): [number, ReturnType<typeof table>] {
   }
 }
 
-function encodeField(f: Field, dictionaryId?: number, indexType = 'int32'): ReturnType<typeof table> {
+function encodeField(f: Field, depth: number, dictionaryId?: number, indexType = 'int32'): ReturnType<typeof table> {
+  if (depth >= maxNestingDepth) throw new RangeError('Invalid Arrow IPC: schema nesting limit');
   const type = f.type;
   const [id, value] = encodeType(type);
   const children = typeof type === 'string' ? [] :
@@ -68,13 +69,13 @@ function encodeField(f: Field, dictionaryId?: number, indexType = 'int32'): Retu
   const dictionary = dictionaryId === undefined ? undefined : table(long(dictionaryId),
     table(int(Number(indexType.replace(/^u?int/, ''))), byte(+indexType.startsWith('int'))));
   return table(string(f.name), byte(+f.nullable), byte(id), value, dictionary,
-    references(children.map(child => encodeField(child))), metadata(f.metadata));
+    references(children.map(child => encodeField(child, depth + 1))), metadata(f.metadata));
 }
 
 function encodeSchema(s: Schema, writers: Dictionaries, compression?: Compression) {
   if (compression !== undefined && compression !== 'lz4' && compression !== 'zstd') throw new TypeError('Invalid IPC compression');
   const features = compression ? structs([2n], 8, (data, pos, feature) => data.setBigInt64(pos, feature, true)) : undefined;
-  return table(undefined, references(s.fields.map((f, i) => encodeField(f, writers.has(i) ? i : undefined, writers.get(i)?.indexType))), metadata(s.metadata), features);
+  return table(undefined, references(s.fields.map((f, i) => encodeField(f, 0, writers.has(i) ? i : undefined, writers.get(i)?.indexType))), metadata(s.metadata), features);
 }
 
 function frame(kind: number, header: ReturnType<typeof table>, size: number, custom: Metadata = {}): Uint8Array {
