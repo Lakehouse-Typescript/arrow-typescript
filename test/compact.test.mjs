@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  createIPCMessageWriter, field, inspectIPCBatches, largeList, list, mapType, recordBatchFromArrays,
-  tableFromIPC, tableToIPC, union, vectorFromArray, vectorFromBuffers, vectorFromUtf8, writeIPCStream,
+  createIPCMessageReader, createIPCMessageWriter, field, inspectIPCBatches, largeList, list, mapType, recordBatchFromArrays,
+  tableFromIPC, tableToIPC, union, Vector, vectorFromArray, vectorFromBuffers, vectorFromUtf8, writeIPCStream,
 } from 'arrow-typescript';
+import { decodeMessage } from '../dist/ipc-metadata.js';
 
 test('one logical Int32 shares storage but writes only four data bytes', async () => {
   const data = new Int32Array(1_000_000).fill(42);
@@ -106,4 +107,67 @@ test('dense union compaction excludes unreferenced child slots and handles gaps'
   const bytes = tableToIPC(recordBatchFromArrays({ choice }));
   for (const marker of ['before', 'gap', 'after']) assert.equal(Buffer.from(bytes).includes(marker), false);
   assert.deepEqual(tableFromIPC(bytes).getChild('choice').toArray(), choice.toArray());
+});
+
+test('interleaved dense unions share contiguous child ranges across different tags', () => {
+  const type = union('denseUnion', [field('n', 'int32'), field('b', 'bool'), field('unused', 'utf8')], [127, 0, 63]);
+  const rows = Array.from({ length: 1025 }, (_, i) => ({
+    typeId: i % 3 ? 127 : 0, value: i % 7 === 0 ? null : i % 3 ? i : i % 2 === 0,
+  }));
+  const input = vectorFromArray(rows, type);
+  const slice = input.slice(7, -2);
+  const compact = slice.compact();
+  assert.deepEqual(compact.toArray(), rows.slice(7, -2).map(r => r.value));
+  assert.equal(compact.children[0].buffers[1].buffer, input.children[0].buffers[1].buffer);
+  assert.equal(compact.children[2].length, 0);
+  const pieces = [slice.slice(430), slice.slice(100, 100), slice.slice(0, 430)];
+  const combined = Vector.concat(type, pieces);
+  assert.deepEqual(combined.toArray(), pieces.flatMap(p => p.toArray()));
+  const selected = rows.slice(7, -2);
+  const counts = [0, 0, 0];
+  selected.slice(430).concat(selected.slice(0, 430)).forEach(({ typeId }, i) => {
+    const child = type.typeIds.indexOf(typeId);
+    assert.deepEqual(combined.unionEntry(i), { child, row: counts[child]++ });
+  });
+});
+
+test('external unions reject unknown tags and rebase unused child rows even with exact buffers', () => {
+  const child = vectorFromArray(['before', 'value', 'after']);
+  for (const kind of ['denseUnion', 'sparseUnion']) {
+    const type = union(kind, [field('s', 'utf8')], [127]);
+    for (const bad of [0, 128, 255]) {
+      assert.throws(() => vectorFromBuffers(type, {
+        length: 3, typeIds: Uint8Array.of(127, bad, 127), children: [child], valueOffsets: Int32Array.of(0, 1, 2),
+      }), /union offset or type id/);
+    }
+  }
+  const type = union('denseUnion', [field('s', 'utf8')], [127]);
+  for (const offset of [0, 1]) {
+    const v = vectorFromBuffers(type, {
+      length: 1, typeIds: Uint8Array.of(127), valueOffsets: Int32Array.of(offset), children: [child],
+    });
+    assert.deepEqual(v.compact().children[0].toArray(), [child.get(offset)]);
+  }
+});
+
+test('rewriting a padded IPC buffer honors the original read limit and trims the new output', () => {
+  const batch = recordBatchFromArrays({ v: Int32Array.of(42) });
+  const writer = createIPCMessageWriter(batch.schema);
+  const [{ header, body }] = writer.write(batch);
+  const record = decodeMessage(header).header;
+  // Some producers include alignment padding in the data buffer descriptor.
+  const descriptor = record.vector(2, 16).start + 16;
+  record.data.setBigInt64(descriptor + 8, 8n, true);
+  body.fill(0xff, 4);
+  function read(maxDecodedBytes) {
+    const reader = createIPCMessageReader({ maxDecodedBytes });
+    reader.read(writer.schema.header, writer.schema.body);
+    return reader.read(header, body);
+  }
+  assert.throws(() => read(4), /decoded buffer limit/);
+  const restored = read(8);
+  assert.equal(restored.get(0).v, 42);
+  const [rewritten] = writer.write(restored);
+  assert.deepEqual([...rewritten.body], [42, 0, 0, 0, 0, 0, 0, 0]);
+  assert.equal(body[4], 0xff);
 });

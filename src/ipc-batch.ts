@@ -6,6 +6,7 @@ import type { Compression } from './ipc-options.js';
 import { check, size, view, type decodeMessage, type decodeSchema, type Meta } from './ipc-metadata.js';
 import { equal, field, numericArrays, offsetWidth, physical, schema, type Field, type Schema } from './schema.js';
 import { RecordBatch } from './table.js';
+import { unionLayout } from './union.js';
 import { makeVector, type Vector, vectorFromArray } from './vector.js';
 
 const empty = new Uint8Array();
@@ -193,21 +194,17 @@ export class BatchReader {
         // V4 includes a validity buffer descriptor before the type IDs.
         // V5 omits it. Both versions can use the same framing prefix.
         if (message.version === 3) nextBuffer(0, skip);
-        const ids = nextBuffer(length, skip);
-        data.push(ids);
+        data.push(nextBuffer(length, skip));
         const dense = type.kind === 'denseUnion';
         if (dense) data.push(nextBuffer(length * 4, skip));
         if (skip) {
           for (const child of type.fields) read(child, dense ? undefined : length, true);
           return;
         }
-        const offsets = dense ? view(data[1]!) : undefined;
         for (const child of type.fields) children.push(read(child, dense ? undefined : length)!);
-        for (let i = 0; i < length; ++i) {
-          const child = children[type.typeIds.indexOf(ids[i]!)];
-          const pos = offsets ? offsets.getInt32(i * 4, true) : i;
-          check(child && pos >= 0 && pos < child.length, 'invalid union child or offset');
-        }
+        const layout = unionLayout(type.typeIds, length, data, children);
+        check(layout !== 'invalid', 'invalid union child or offset');
+        return makeVector(type, { length, nullCount, buffers: data, children }, 0, layout === 'view');
       } else {
         const bitmapSize = Math.ceil(length / 8);
         const validity = nextBuffer(nullCount ? bitmapSize : 0, skip);

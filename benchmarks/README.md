@@ -208,3 +208,11 @@ references. It measures those particular algorithms.
 | utf8/build-unicode | 9.890 | 72.927 | 91.301 | 9.23× |
 | dictionary/equality-filter | 0.476 | 13.589 | 5.631 | 11.84× |
 | int32/open-file-last-batch | 0.008882 | 0.031 | 0.020 | 2.24× |
+
+## IPC buffer compaction
+
+Run `npm run bench:compact` with Node.js alone. Set `ARROW_BASELINE` to a
+second build as described above to compare against an earlier revision.
+The suite checks round trips before timing IPC writes for a dense union,
+its 100,000-row middle slice and a 100,000-row UTF-8 prefix. It also reports
+the wire size of one Int32 backed by a million-element array.

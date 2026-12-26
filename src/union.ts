@@ -1,0 +1,38 @@
+import type { Vector } from './vector.js';
+
+// Arrow union tags are signed bytes in the range 0 to 127. A schema may
+// assign them in any order, independently of the position of each child.
+export function unionChildById(typeIds: readonly number[]) {
+  const byId = new Int8Array(128).fill(-1);
+  typeIds.forEach((id, child) => { byId[id] = child; });
+  return byId;
+}
+
+// Inspect externally supplied tags and offsets once. A dense union can be
+// a view of larger children even when its own buffers start at row zero.
+export function unionLayout(
+  typeIds: readonly number[], length: number, buffers: readonly Uint8Array[], children: readonly Vector[],
+): 'packed' | 'view' | 'invalid' {
+  const byId = unionChildById(typeIds);
+  const ids = buffers[0]!, bytes = buffers[1];
+  if (!bytes) {
+    // Sparse child lengths are checked against the parent by the caller.
+    for (let i = 0; i < length; i++) {
+      const id = ids[i]!;
+      if (id >= byId.length || byId[id]! < 0) return 'invalid';
+    }
+    return 'packed';
+  }
+  const offsets = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const counts = new Int32Array(children.length);
+  let packed = true;
+  for (let i = 0; i < length; i++) {
+    const child = byId[ids[i]!]!;
+    const values = children[child];
+    const pos = offsets.getInt32(i * 4, true);
+    if (!values || pos < 0 || pos >= values.length) return 'invalid';
+    if (pos !== counts[child]) packed = false;
+    counts[child]!++;
+  }
+  return packed && children.every((child, i) => child.length === counts[i]) ? 'packed' : 'view';
+}

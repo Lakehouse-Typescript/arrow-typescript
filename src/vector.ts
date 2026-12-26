@@ -1,6 +1,7 @@
 import { decodeUtf8, packBytes, Utf8Cache } from './utf8.js';
 import { appendBits, bit, countValid, setBit } from './bitmap.js';
 import { halfBits, halfNumber } from './float16.js';
+import { unionChildById, unionLayout } from './union.js';
 import {
   equal, field, list, numericArrays, offsetWidth, physical, struct, validateType,
   type DataType, type NumericType, type TypedArray, type ValueOf,
@@ -454,10 +455,7 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
     const { type, length, buffers } = this;
     if (type === 'null') return true;
     if (typeof type === 'object' && 'typeIds' in type) {
-      if (buffers[0]!.length !== length) return false;
-      if (type.kind === 'sparseUnion') return true;
-      if (buffers[1]!.length !== length * 4) return false;
-      return packedUnionChildren(this, type.typeIds);
+      return buffers[0]!.length === length && (type.kind === 'sparseUnion' || buffers[1]!.length === length * 4);
     }
     if (!packedBitmap(buffers[0]!, this.nullCount ? length : 0)) return false;
     if (type === 'bool') return packedBitmap(buffers[1]!, length);
@@ -574,36 +572,40 @@ export function makeVector<T extends DataType>(type: T, layout: Layout, offset =
   return new Vector(type, layout, offset, isSlice);
 }
 
-function packedUnionChildren(vector: Vector, typeIds: readonly number[]) {
-  const ids = vector.buffers[0]!, bytes = vector.buffers[1]!;
-  const offsets = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const counts = new Int32Array(128);
-  for (let i = 0; i < ids.length; ++i) {
-    const id = ids[i]!;
-    if (offsets.getInt32(i * 4, true) !== counts[id]) return false;
-    counts[id]!++;
-  }
-  return vector.children.every((child, i) => child.length === counts[typeIds[i]!]);
-}
-
 // Rebase child offsets while retaining each selected value's original type id.
 function combineUnions<T extends DataType>(type: T, parts: readonly Vector<T>[], length: number): Vector<T> {
   if (typeof type !== 'object' || !('typeIds' in type)) throw new TypeError('Expected union');
   const ids = new Uint8Array(length);
   const offsets = type.kind === 'denseUnion' ? new Int32Array(length) : undefined;
   const children = type.fields.map((): Vector[] => []);
+  const counts = new Int32Array(children.length);
+  const byId = unionChildById(type.typeIds);
   let base = 0;
   for (const part of parts) {
     ids.set(part.buffers[0]!.subarray(part.offset, part.offset + part.length), base);
     if (offsets) {
       const bytes = part.buffers[1]!;
       const positions = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      // Interleaved tags still advance each child independently. Keep one
+      // contiguous range per child until a gap or a chunk boundary.
+      const ranges = children.map(() => ({ start: 0, end: 0 }));
+      const flush = (child: number) => {
+        const { start, end } = ranges[child]!;
+        if (end > start) children[child]!.push(part.children[child]!.slice(start, end));
+      };
       for (let i = 0; i < part.length; i++) {
-        const child = type.typeIds.indexOf(ids[base + i]!);
+        const child = byId[ids[base + i]!]!;
         const pos = positions.getInt32((part.offset + i) * 4, true);
-        offsets[base + i] = children[child]!.length;
-        children[child]!.push(part.children[child]!.slice(pos, pos + 1));
+        const range = ranges[child]!;
+        if (pos !== range.end) {
+          flush(child);
+          range.start = pos;
+        }
+        range.end = pos + 1;
+        offsets[base + i] = counts[child]!;
+        counts[child]!++;
       }
+      for (let child = 0; child < children.length; child++) flush(child);
     } else {
       part.children.forEach((v, i) => children[i]!.push(v.slice(part.offset, part.offset + part.length)));
     }
@@ -703,6 +705,11 @@ export function vectorFromBuffers<const T extends DataType>(type: T, input: Vect
       throw new RangeError('Arrow child length mismatch');
     }
     if (type.kind === 'fixedSizeList' && children[0]!.length !== length * type.size) throw new RangeError('Arrow list length mismatch');
+    if ('typeIds' in type) {
+      const layout = unionLayout(type.typeIds, length, buffers, children);
+      if (layout === 'invalid') throw new RangeError('Invalid Arrow union offset or type id');
+      return makeVector(type, { length, nullCount, buffers, children }, 0, layout === 'view');
+    }
     if (type.kind === 'map') {
       const entries = children[0]!;
       if (entries.nullCount) throw new TypeError('Null Arrow map entry');
@@ -722,11 +729,6 @@ export function vectorFromBuffers<const T extends DataType>(type: T, input: Vect
       last = end;
     }
   }
-  if (typeIds) {
-    for (let i = 0; i < length; i++) {
-      const { child, row } = result.unionEntry(i);
-      if (row < 0 || row >= (children[child]?.length ?? 0)) throw new RangeError('Invalid Arrow union offset');
-    }
-  }
+  if (typeIds) throw new TypeError('Expected union vector');
   return result;
 }

@@ -39,6 +39,7 @@
     "bench:ranges": "npm run build && node benchmarks/ranges.mjs",
     "bench:range-concurrency": "npm run build && node benchmarks/range-concurrency.mjs",
     "bench:columns": "npm run build && node benchmarks/columns.mjs",
+    "bench:compact": "npm run build && node benchmarks/compact.mjs",
     "bench:iceberg": "npm run build && node benchmarks/iceberg.mjs",
     "test:package": "node scripts/test-package.mjs"
   }
