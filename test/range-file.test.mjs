@@ -186,9 +186,107 @@ test('projected compressed buffers enforce the decoded limit on every read', asy
   const input = tableFromArrays({ a: new Int32Array(1000), b: new Int32Array(1000).fill(42) });
   for (const compression of ['lz4', 'zstd']) {
     const bytes = tableToIPC(input, 'file', { compression });
-    const file = await openIPCFileAsync(tracked(bytes), { columns: ['b'], maxDecodedBytes: 3999 });
+    const source = tracked(bytes);
+    const file = await openIPCFileAsync(source, { columns: ['b'], maxDecodedBytes: 3999 });
     await assert.rejects(file.readBatch(0), /decoded buffer limit/);
+    assert.equal(source.reads.length, 4); // file markers, footer and batch header only
     const ok = await openIPCFileAsync(tracked(bytes), { columns: ['b'], maxDecodedBytes: 4000 });
     assert.equal((await ok.readBatch(0)).getChild('b').get(999), 42);
+  }
+});
+
+function wideTable() {
+  const part = n => tableFromArrays(Object.fromEntries(Array.from({ length: 24 }, (_, i) =>
+    ['v' + i, new Int32Array(256).fill(100 * n + i)])));
+  return part(0).concat(part(1), part(2));
+}
+
+const alternate = Array.from({ length: 12 }, (_, i) => 'v' + (22 - 2 * i));
+
+test('range concurrency caps all reads on a file, including overlapping readBatch calls', async () => {
+  const table = wideTable();
+  for (const compression of [undefined, 'lz4', 'zstd']) {
+    const bytes = tableToIPC(table, 'file', { compression });
+    for (const maxConcurrentReads of [undefined, 1, 3, 8]) {
+      const input = tracked(bytes);
+      const { readAt } = input;
+      let active = 0, peak = 0;
+      input.readAt = async (offset, length) => {
+        peak = Math.max(peak, ++active);
+        const bytes = await readAt(offset, length);
+        await new Promise(resolve => setImmediate(resolve));
+        active--;
+        return bytes;
+      };
+      const file = await openIPCFileAsync(input, { columns: alternate, maxConcurrentReads });
+      assert.equal(peak, maxConcurrentReads === 1 ? 1 : 2);
+      const indexes = [2, 0, 1, 0];
+      const result = await Promise.all(indexes.map(i => file.readBatch(i)));
+      assert.equal(active, 0);
+      assert.equal(peak, maxConcurrentReads ?? 4);
+      assert.equal(input.reads.length, 3 + indexes.length * (1 + alternate.length));
+      for (const [i, batch] of result.entries()) {
+        const expected = table.batches[indexes[i]].select(alternate);
+        assert.deepEqual(batch.schema, expected.schema);
+        assert.deepEqual(batch.toArray(), expected.toArray());
+      }
+    }
+  }
+});
+
+test('out-of-order reads refill free slots without waiting for the slowest range', async () => {
+  const table = wideTable();
+  const bytes = tableToIPC(table, 'file');
+  const [block] = blocks(bytes, 3);
+  const first = Promise.withResolvers();
+  let started = 0;
+  const file = await openIPCFileAsync({
+    size: bytes.length,
+    async readAt(offset, length) {
+      if (offset >= block.body && offset < block.body + block.length) {
+        if (++started === 1) await first.promise;
+      }
+      return bytes.slice(offset, offset + length);
+    },
+  }, { columns: alternate, maxConcurrentReads: 2 });
+  const pending = file.readBatch(0);
+  await new Promise(resolve => setImmediate(resolve));
+  first.resolve();
+  assert.equal(started, alternate.length);
+  assert.deepEqual((await pending).toArray(), table.batches[0].select(alternate).toArray());
+});
+
+test('failed projections stop scheduling, drain outstanding reads and release slots for retries', async () => {
+  const table = wideTable();
+  const bytes = tableToIPC(table, 'file');
+  const [block] = blocks(bytes, 3);
+  const failure = new Error('unavailable');
+  const slow = Promise.withResolvers();
+  let started = 0, settled = false;
+  const file = await openIPCFileAsync({
+    size: bytes.length,
+    async readAt(offset, length) {
+      if (offset >= block.body && offset < block.body + block.length) {
+        const n = ++started;
+        if (n === 1) throw failure;
+        if (n === 2) await slow.promise;
+      }
+      return bytes.slice(offset, offset + length);
+    },
+  }, { columns: alternate, maxConcurrentReads: 2 });
+  const failed = assert.rejects(file.readBatch(0).finally(() => { settled = true; }), error => error === failure);
+  const other = file.readBatch(1);
+  await new Promise(resolve => setImmediate(resolve));
+  slow.resolve();
+  assert.equal(settled, false);
+  await failed;
+  assert.equal(started, 2);
+  assert.deepEqual((await other).toArray(), table.batches[1].select(alternate).toArray());
+  assert.deepEqual((await file.readBatch(0)).toArray(), table.batches[0].select(alternate).toArray());
+});
+
+test('invalid concurrency is rejected before touching the source', async () => {
+  for (const maxConcurrentReads of [0, -1, 1.5, NaN, Infinity, 2 ** 53, null, '4']) {
+    await assert.rejects(openIPCFileAsync({ size: 100, readAt: assert.fail }, { maxConcurrentReads }), /maxConcurrentReads/);
   }
 });

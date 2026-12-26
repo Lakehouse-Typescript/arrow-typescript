@@ -15,11 +15,15 @@ export interface IPCRangeSource {
     /** Return exactly length bytes. The reader can retain views of the returned data. */
     readAt(offset: number, length: number): Uint8Array | Promise<Uint8Array>;
 }
+export interface IPCFileReadOptions extends IPCReadOptions {
+    /** Maximum simultaneous readAt calls across this file, including concurrent batches. Defaults to 4. */
+    maxConcurrentReads?: number;
+}
 export interface AsyncIPCFile extends Omit<IPCFile, 'readBatch'> {
     readBatch(index: number): Promise<RecordBatch>;
 }
 /** Open an IPC file by range, fetching only selected column buffers when projected. */
-export declare function openIPCFileAsync(source: IPCRangeSource, options?: IPCReadOptions): Promise<AsyncIPCFile>;
+export declare function openIPCFileAsync(source: IPCRangeSource, options?: IPCFileReadOptions): Promise<AsyncIPCFile>;
 export declare function tableFromIPC(input: Uint8Array | ArrayBuffer, options?: IPCReadOptions): Table;
 export declare function readIPCStream(source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>, options?: IPCReadOptions): AsyncGenerator<RecordBatch>;
 /** Consume the separate header and body supplied by message-based transports. */

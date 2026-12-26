@@ -29,14 +29,19 @@ export interface IPCRangeSource {
   readAt(offset: number, length: number): Uint8Array | Promise<Uint8Array>;
 }
 
+export interface IPCFileReadOptions extends IPCReadOptions {
+  /** Maximum simultaneous readAt calls across this file, including concurrent batches. Defaults to 4. */
+  maxConcurrentReads?: number;
+}
+
 export interface AsyncIPCFile extends Omit<IPCFile, 'readBatch'> {
   readBatch(index: number): Promise<RecordBatch>;
 }
 
 /** Open an IPC file by range, fetching only selected column buffers when projected. */
-export async function openIPCFileAsync(source: IPCRangeSource, options: IPCReadOptions = {}): Promise<AsyncIPCFile> {
+export async function openIPCFileAsync(source: IPCRangeSource, options: IPCFileReadOptions = {}): Promise<AsyncIPCFile> {
   const limits = readLimits(options);
-  const { info, dictionaries, records, block, footer } = await rangeFileBlocks(source, limits);
+  const { info, dictionaries, records, block, footer } = await rangeFileBlocks(source, limits, options.maxConcurrentReads);
   const reader = new BatchReader(info, limits.maxDecodedBytes, limits.columns);
   for (let i = 0; i < dictionaries.length; ++i) {
     const { message, body } = await block(2, i, reader);

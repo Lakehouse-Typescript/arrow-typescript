@@ -109,6 +109,19 @@ The benchmark compares every selected value before timing and reports bytes
 requested, logical read calls, median and p95. Local timings include filesystem
 caching. Remote storage latency and per-request charges can change the tradeoff.
 
+## Parallel range reads
+
+Run `RUNS=21 npm run bench:range-concurrency` to compare one and four
+concurrent reads. Set `ARROW_BASELINE` to the built `dist/index.js` from
+`a1ca5f2` to use the original serial range reader for the first case.
+
+Each sample reads 12 alternating Int32 columns from a 65,536-row batch in
+an already open file. The in-memory source simulates 5 ms of latency per
+request. Both paths must request the same 13 ranges and produce identical
+values. The timer includes the batch header, payload reads and decoding.
+The benchmark reports median and p95 latency for plain, LZ4 and Zstd files.
+Actual storage latency, bandwidth and available connections affect the gain.
+
 ## Reading two of 24 columns
 
 Run `RUNS=21 npm run bench:projection` with Node.js alone to compare

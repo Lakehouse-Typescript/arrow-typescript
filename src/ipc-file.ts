@@ -69,17 +69,60 @@ export function fileBlocks(bytes: Uint8Array, limits: ReadSettings) {
   return { ...index, block };
 }
 
-type ReadAt = (offset: number, length: number) => Promise<Uint8Array>;
+interface Range { offset: number; length: number }
 const empty = new Uint8Array();
+
+// Share the limit across header reads and all outstanding batches on this file.
+// Only start as many workers as can make progress, even for very wide schemas.
+function rangeReader(source: IPCRangeSource, concurrency: number) {
+  let available = concurrency;
+  const waiting: (() => void)[] = [];
+
+  async function readMany(ranges: readonly Range[]) {
+    const results = new Array<Uint8Array>(ranges.length);
+    let next = 0;
+    let failure: { error: unknown } | undefined;
+    async function worker() {
+      while (!failure && next < ranges.length) {
+        const i = next++;
+        if (available) available--;
+        else await new Promise<void>(resolve => waiting.push(resolve));
+        try {
+          // Another worker may have failed while we were waiting.
+          if (failure) return;
+          const { offset, length } = ranges[i]!;
+          const bytes = await source.readAt(offset, length);
+          if (!(bytes instanceof Uint8Array)) throw new TypeError('Expected Uint8Array from readAt');
+          check(bytes.byteLength === length, 'incorrect readAt length');
+          results[i] = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        } catch (error) {
+          // Stop issuing sibling reads and drain the ones already in flight.
+          failure ??= { error };
+        } finally {
+          const resume = waiting.shift();
+          if (resume) resume();
+          else available++;
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(concurrency, ranges.length) }, worker));
+    if (failure) throw failure.error;
+    return results;
+  }
+  async function readAt(offset: number, length: number) {
+    return length ? (await readMany([{ offset, length }]))[0]! : empty;
+  }
+  return { readAt, readMany };
+}
 
 // Merge adjacent buffers and their alignment padding, without bridging gaps
 // occupied by other columns. Keep views of the fetched bytes, never a sparse
 // allocation the size of the original record body.
 async function readBuffers(
-  readAt: ReadAt, start: number, length: number, ranges: { offset: number; length: number }[],
+  readMany: ReturnType<typeof rangeReader>['readMany'], start: number, length: number, ranges: Range[],
 ): Promise<BatchBody> {
   ranges.sort((a, b) => a.offset - b.offset);
-  const buffers = new Map<number, Uint8Array>();
+  const groups: (Range & { first: number; last: number })[] = [];
   for (let i = 0; i < ranges.length;) {
     const first = ranges[i]!;
     let end = first.offset + first.length;
@@ -90,10 +133,16 @@ async function readBuffers(
       end = Math.max(end, next.offset + next.length);
       j++;
     }
-    const bytes = await readAt(start + first.offset, end - first.offset);
-    for (; i < j; i++) {
-      const offset = ranges[i]!.offset;
-      buffers.set(offset, bytes.subarray(offset - first.offset));
+    groups.push({ offset: start + first.offset, length: end - first.offset, first: i, last: j });
+    i = j;
+  }
+  const parts = await readMany(groups);
+  const buffers = new Map<number, Uint8Array>();
+  for (const [i, group] of groups.entries()) {
+    const base = ranges[group.first]!.offset;
+    for (let j = group.first; j < group.last; j++) {
+      const offset = ranges[j]!.offset;
+      buffers.set(offset, parts[i]!.subarray(offset - base));
     }
   }
   return {
@@ -107,26 +156,23 @@ async function readBuffers(
   };
 }
 
-export async function rangeFileBlocks(source: IPCRangeSource, limits: ReadSettings) {
+export async function rangeFileBlocks(source: IPCRangeSource, limits: ReadSettings, concurrency = 4) {
   const size = source.size;
   check(Number.isSafeInteger(size) && size >= 18, 'invalid file size');
-  async function readAt(offset: number, length: number) {
-    if (!length) return empty;
-    const bytes = await source.readAt(offset, length);
-    if (!(bytes instanceof Uint8Array)) throw new TypeError('Expected Uint8Array from readAt');
-    check(bytes.byteLength === length, 'incorrect readAt length');
-    return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
+    throw new RangeError('maxConcurrentReads must be a positive safe integer');
   }
+  const { readAt, readMany } = rangeReader(source, concurrency);
   const end = size - 10;
-  const [head, trailer] = await Promise.all([readAt(0, magic.length), readAt(end, 10)]);
-  check(hasMagic(head, 0), 'missing file magic');
-  const start = footerStart(trailer, end, limits);
+  const markers = await readMany([{ offset: 0, length: magic.length }, { offset: end, length: 10 }]);
+  check(hasMagic(markers[0]!, 0), 'missing file magic');
+  const start = footerStart(markers[1]!, end, limits);
   const index = fileIndex(await readAt(start, end - start), start, limits);
   async function block(kind: BlockKind, i: number, reader: BatchReader) {
     const { offset, metadataLength, bodyStart, bodyLength } = index.locate(kind, i);
     const message = blockMessage(await readAt(offset, metadataLength), kind, bodyLength, limits);
     const body = limits.columns
-      ? await readBuffers(readAt, bodyStart, bodyLength, reader.ranges(message.header, bodyLength, kind === 2))
+      ? await readBuffers(readMany, bodyStart, bodyLength, reader.ranges(message.header, bodyLength, kind === 2))
       : await readAt(bodyStart, bodyLength);
     return { message, body };
   }

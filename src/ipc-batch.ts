@@ -154,10 +154,10 @@ export class BatchReader {
         // Check the descriptor without touching the encoded payload.
         check(length >= (compression && length ? 8 : minimum), 'buffer bounds');
         if (collect && length) {
-          if (!compression) {
-            remaining -= length;
-            check(remaining >= 0, 'decoded buffer limit');
-          }
+          // For compressed buffers, reject impossible budgets before issuing I/O.
+          // The decoder checks the exact size once the payload arrives.
+          remaining -= compression ? minimum : length;
+          check(remaining >= 0, 'decoded buffer limit');
           collect.push({ offset, length });
         }
         return empty;

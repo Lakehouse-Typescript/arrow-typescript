@@ -157,6 +157,14 @@ buffers, combining adjacent ranges. `columns: []` reads row counts without
 fetching payloads. A full scan of a small file can be faster with one read
 and `openIPCFile` because each remote range adds latency.
 
+By default, up to four `readAt` calls can run at once. The limit is shared
+across all `readBatch` calls on the same open file. Separated column ranges
+can overlap in time while the output keeps the requested column order.
+Use `{ columns: ['id'], maxConcurrentReads: 1 }` for a serial source.
+`maxConcurrentReads` must be a positive safe integer. When a read fails,
+the reader stops scheduling ranges for that batch and waits for its active
+reads before rejecting. Other batches can continue.
+
 Return exactly `length` bytes as a Uint8Array or a promise for one. For HTTP
 the inclusive end offset is `offset + length - 1`. Pin all requests to one
 file version and keep returned bytes immutable. The reader may issue concurrent
