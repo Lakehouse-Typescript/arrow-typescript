@@ -1,9 +1,8 @@
-# arrow-typescript
+# Arrow TypeScript — Columnar data and Apache Arrow IPC
 
-Build typed columns, query record batches, and exchange Apache Arrow IPC files
-and streams in TypeScript or JavaScript. The package uses ES modules and targets
-Node.js 22.15+. The runtime, build and default tests use **zero npm dependencies**.
-A native TypeScript encoder and reader handle Arrow’s FlatBuffers metadata.
+Build typed columns, query record batches, and exchange Apache Arrow IPC files and streams in TypeScript and JavaScript. The ES modules target Node.js 22.15+. A TypeScript encoder and reader handle Arrow’s FlatBuffers metadata. The runtime, build, and default tests use **zero npm dependencies**.
+
+[Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/FEATURES.md) · [Columns](#build-and-access-columns) · [IPC streaming](#stream-record-batches) · [Development](#development)
 
 ## Quick start
 
