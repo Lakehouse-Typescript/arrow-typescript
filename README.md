@@ -252,7 +252,9 @@ offsets through their regular and large variants.
 
 Use `union('denseUnion', [field('n', 'int32'), field('s', 'utf8')], [3, 7])`
 with input values like `{ typeId: 7, value: 'Berlin' }`. Both union layouts
-retain their type IDs through IPC.
+retain their type IDs through IPC. Readers accept the extra validity
+buffer slot in V4 unions with zero top-level nulls. Represent a null by
+setting the active child value to null.
 
 Specify time and duration as `{ kind: 'time', unit: 'ms' }` or
 `{ kind: 'duration', unit: 'us' }`. Units are `s`, `ms`, `us` and `ns`.
@@ -268,7 +270,7 @@ Map or an array of key-value pairs. Large byte columns use `'largeUtf8'` and
 - `npm run build` transforms the TypeScript source with Node’s built-in
   `stripTypeScriptTypes` and copies the checked-in declarations into `dist`.
 - `npm test` builds and runs the offline suite, including independent IPC
-  fixtures from Apache Arrow JS 21.2.0 and PyArrow 25.0.1 and 27.0.0.
+  fixtures from Apache Arrow JS 21.2.0, PyArrow 25.0.1 and PyArrow 27.0.0.
 - `npm run test:package` uses an empty npm cache to build, test, pack, install
   and run the examples offline. `npm pack` creates an installable tarball.
 

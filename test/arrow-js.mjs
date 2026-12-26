@@ -1,10 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { dictionaryFromArray, tableFromArrays, field, list, schema, struct, tableFromIPC, tableFromRows, tableToIPC } from 'arrow-typescript';
 
 const arrow = await import(process.env.ARROW_JS ? pathToFileURL(process.env.ARROW_JS).href : 'apache-arrow');
 for (const format of ['file', 'stream']) {
+  test('Apache Arrow JS round-trips sliced dense and sparse unions in a ' + format, () => {
+    const source = readFileSync(new URL('./fixtures/union-v4.' + format, import.meta.url));
+    const sliced = tableFromIPC(source).slice(1);
+    const native = arrow.tableFromIPC(tableToIPC(sliced, format));
+    for (const name of ['dense', 'sparse']) assert.deepEqual([...native.getChild(name)], ['a', null, 'b']);
+    assert.deepEqual(tableFromIPC(arrow.tableToIPC(native, format)).toArray(), sliced.toArray());
+  });
+
   test('Apache Arrow JS reads ' + format + ' with reordered UTF-8 dictionaries and a delta', () => {
     const data = city => tableFromArrays({ city: dictionaryFromArray(city) });
     const source = data(['a', null, 'b']).concat(data(['b', 'c', 'a']));

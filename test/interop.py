@@ -42,6 +42,27 @@ for fmt in ["file", "stream"]:
         labels = reader.read_all().column("label")
         assert pa.types.is_dictionary(labels.type)
         assert labels.to_pylist() == ["a", None, "b", "b", "c"]
+    with open_reader(str(root / ("ts.views." + fmt))) as reader:
+        views = reader.read_all()
+        views.validate(full=True)
+        choice = views.column("choice").chunk(0)
+        assert choice.type_codes.to_pylist() == [5, 9, 5, 9]
+        assert choice.offsets.to_pylist() == [0, 0, 1, 1]
+        assert choice.field(0).to_pylist() == [1, None]
+        assert choice.field(1).to_pylist() == ["a", "b"]
+        assert views.column("pairs").to_pylist() == [[("a", 2), ("a", 3)], [], [("b", 4)], [("c", 5)]]
+    # Start with fresh child arrays so the reader sees gaps in a dense union.
+    gapped = pa.UnionArray.from_dense(
+        pa.array([5, 9, 5, 9], pa.int8()), pa.array([1, 1, 3, 2], pa.int32()),
+        [pa.array([0, 1, 2, None], pa.int64()), pa.array(["skip", "a", "b", "skip"])],
+        field_names=["i", "s"], type_codes=[5, 9])
+    views = views.set_column(0, "choice", gapped)
+    views.validate(full=True)
+    # The length prefix and metadata version are independent.
+    for version in (pa.ipc.MetadataVersion.V4, pa.ipc.MetadataVersion.V5):
+        options = pa.ipc.IpcWriteOptions(metadata_version=version, use_legacy_format=True)
+        with open_writer(str(root / (version.name.lower() + "." + fmt)), views.schema, options=options) as writer:
+            writer.write_table(views)
     with open_writer(str(root / ("py." + fmt)), schema) as writer:
         writer.write_table(table, max_chunksize=2)
     with open_writer(str(root / ("nested." + fmt)), nested.schema) as writer:
