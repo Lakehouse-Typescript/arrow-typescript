@@ -1,5 +1,6 @@
 import { decodeUtf8, packBytes, Utf8Cache } from './utf8.js';
 import { appendBits, bit, countValid, setBit } from './bitmap.js';
+import { combineViews, isByteView, packViews, validateViews } from './byte-view.js';
 import { halfBits, halfNumber } from './float16.js';
 import { unionChildById, unionLayout } from './union.js';
 import {
@@ -140,6 +141,8 @@ function build(type: DataType, values: Values): Layout {
       if (value) setBit(bits, i);
     }
     buffers.push(bits);
+  } else if (isByteView(type)) {
+    packViews(buffers, values, type === 'utf8View');
   } else if (typeof type === 'string' && offsetWidth(type)) {
     const { offsets, data } = packBytes(values, type === 'utf8' || type === 'largeUtf8', offsetWidth(type) === 8);
     buffers.push(bytesOf(offsets), data);
@@ -404,6 +407,8 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
     if (type !== 'null') buffers.push(nullCount ? bitmap(true) : empty);
     if (type === 'bool') {
       buffers.push(bitmap(false));
+    } else if (isByteView(type)) {
+      combineViews(buffers, parts, length);
     } else if (offsetWidth(type)) {
       const large = offsetWidth(type) === 8;
       const offsets = large ? new BigInt64Array(length + 1) : new Int32Array(length + 1);
@@ -459,6 +464,8 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
     }
     if (!packedBitmap(buffers[0]!, this.nullCount ? length : 0)) return false;
     if (type === 'bool') return packedBitmap(buffers[1]!, length);
+    // Non-contiguous byte views are marked as slices during validation.
+    if (isByteView(type)) return true;
     if (this.offsets) {
       return buffers[1]!.length === this.offsets.byteLength && Number(this.offsets[0]) === 0 &&
         Number(this.offsets[length]) === (this.children[0]?.length ?? buffers[2]!.length);
@@ -477,6 +484,8 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
     if (type !== 'null') buffers.push(nullCount ? bitmapRange(this.buffers[0]!, offset, length) : empty);
     if (type === 'bool') {
       buffers.push(bitmapRange(this.buffers[1]!, offset, length));
+    } else if (isByteView(type)) {
+      combineViews(buffers, [this], length);
     } else if (this.offsets) {
       const first = Number(this.offsets[offset]), last = Number(this.offsets[end]);
       if (!first) {
@@ -540,6 +549,20 @@ class BooleanVector<T extends DataType> extends Vector<T> {
   }
 }
 
+class ByteViewVector<T extends DataType> extends Vector<T> {
+  readonly #fields = new DataView(this.buffers[1]!.buffer, this.buffers[1]!.byteOffset, this.buffers[1]!.byteLength);
+
+  override get(index: number): ValueOf<T> | null {
+    if (!this.isValid(index)) return null;
+    const pos = (this.offset + index) * 16;
+    const size = this.#fields.getInt32(pos, true);
+    const data = this.buffers[size <= 12 ? 1 : 2 + this.#fields.getInt32(pos + 8, true)]!;
+    const start = size <= 12 ? pos + 4 : this.#fields.getInt32(pos + 12, true);
+    return (this.type === 'utf8View' ? decodeUtf8(data, start, start + size)
+      : data.subarray(start, start + size)) as ValueOf<T>;
+  }
+}
+
 class Utf8Vector<T extends DataType> extends Vector<T> {
   #reads = 0;
   #cache?: Utf8Cache | null;
@@ -568,6 +591,7 @@ export function makeVector<T extends DataType>(type: T, layout: Layout, offset =
     return new Ctor(type, layout, offset, isSlice);
   }
   if (type === 'utf8' || type === 'largeUtf8') return new Utf8Vector(type, layout, offset, isSlice);
+  if (isByteView(type)) return new ByteViewVector(type, layout, offset, isSlice);
   if (type === 'bool') return new BooleanVector(type, layout, offset, isSlice);
   return new Vector(type, layout, offset, isSlice);
 }
@@ -662,6 +686,8 @@ export interface VectorBuffers {
   nullCount?: number;
   nullBitmap?: Uint8Array;
   data?: ArrayBufferView;
+  /** For utf8View and binaryView, data contains 16-byte views indexing these payload buffers. */
+  dataBuffers?: readonly Uint8Array[];
   valueOffsets?: ArrayBufferView;
   typeIds?: Int8Array | Uint8Array;
   children?: readonly Vector[];
@@ -670,7 +696,8 @@ export interface VectorBuffers {
 /** Wrap an existing Arrow column without converting values through JS rows. */
 export function vectorFromBuffers<const T extends DataType>(type: T, input: VectorBuffers): Vector<T> {
   validateType(type);
-  const { length, nullBitmap, data, valueOffsets, typeIds, children = [] } = input;
+  const { length, nullBitmap, data, dataBuffers, valueOffsets, typeIds, children = [] } = input;
+  if (dataBuffers !== undefined && !isByteView(type)) throw new TypeError('Expected a byte view vector');
   if (!Number.isInteger(length) || length < 0 || length > 0x7fffffff) throw new RangeError('Invalid vector length');
   if (nullBitmap && nullBitmap.byteLength < Math.ceil(length / 8)) throw new RangeError('Short validity bitmap');
   const nullCount = type === 'null' ? length : nullBitmap ? length - countValid(nullBitmap, 0, length) : 0;
@@ -692,7 +719,13 @@ export function vectorFromBuffers<const T extends DataType>(type: T, input: Vect
     if (numeric) add(data, length * numericArrays[numeric].BYTES_PER_ELEMENT);
     else if (type === 'bool') add(data, Math.ceil(length / 8));
     else if (type === 'float16') add(data, 2 * length);
-    else if (typeof type === 'string') add(data, 0);
+    else if (isByteView(type)) {
+      add(data, 16 * length);
+      for (const bytes of dataBuffers ?? []) {
+        if (!(bytes instanceof Uint8Array)) throw new TypeError('Expected Uint8Array view payload');
+        buffers.push(bytes);
+      }
+    } else if (typeof type === 'string') add(data, 0);
     else if (type.kind === 'fixedSizeBinary') add(data, length * type.byteWidth);
     else if (type.kind === 'decimal') add(data, length * (type.bitWidth / 8));
   }
@@ -719,7 +752,8 @@ export function vectorFromBuffers<const T extends DataType>(type: T, input: Vect
       }
     }
   }
-  const result = makeVector(type, { length, nullCount, buffers, children });
+  const rebase = isByteView(type) && !validateViews(buffers, length);
+  const result = makeVector(type, { length, nullCount, buffers, children }, 0, rebase);
   if (offsetWidth(type)) {
     const limit = children[0]?.length ?? data!.byteLength;
     let last = 0;

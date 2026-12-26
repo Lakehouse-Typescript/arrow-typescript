@@ -126,6 +126,8 @@ function decodeType(id: number, t: Meta, children: Field[]): DataType {
     }
     case 19: return 'largeBinary';
     case 20: return 'largeUtf8';
+    case 23: return 'binaryView';
+    case 24: return 'utf8View';
     case 13: return { kind: 'struct', fields: children };
     case 14: {
       const mode = t.short(0);

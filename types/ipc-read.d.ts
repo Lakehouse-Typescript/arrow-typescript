@@ -42,6 +42,8 @@ export interface IPCBatchLayout {
         offset: number;
         length: number;
     }[];
+    /** Number of payload buffers per binaryView or utf8View field in schema traversal order. */
+    readonly variadicBufferCounts?: readonly number[];
     readonly compression?: 'lz4' | 'zstd';
 }
 /** Inspect dictionary-free IPC for consumers with their own asynchronous buffer codecs. */

@@ -1,4 +1,5 @@
 import { dictionaryWriters } from './ipc-dictionary.js';
+import { isByteView } from './byte-view.js';
 import { compress } from './compression.js';
 import { maxNestingDepth, type Compression, type IPCWriteOptions } from './ipc-options.js';
 import { byte, encode, int, long, references, short, string, structs, table } from './ipc-encode.js';
@@ -35,6 +36,8 @@ function encodeType(type: DataType): [number, ReturnType<typeof table>] {
       case 'float32': case 'float64': return [3, table(short(type === 'float32' ? 1 : 2))];
       case 'largeBinary': return [19, table()];
       case 'largeUtf8': return [20, table()];
+      case 'binaryView': return [23, table()];
+      case 'utf8View': return [24, table()];
       case 'binary': return [4, table()];
       case 'utf8': return [5, table()];
       case 'bool': return [6, table()];
@@ -102,11 +105,13 @@ function pairs(items: Pair[]) {
 function encodeBatch(columns: readonly Vector[], rows: number, custom: Metadata, compression?: Compression,
   dictionary?: { id: number; delta: boolean }) {
   const nodes: Pair[] = [], buffers: Pair[] = [];
+  const variadic: number[] = [];
   const chunks: Uint8Array[] = [];
   let size = 0;
   function visit(input: Vector) {
     const vector = input.compact();
     nodes.push([vector.length, vector.nullCount]);
+    if (isByteView(vector.type)) variadic.push(vector.buffers.length - 2);
     for (const buffer of vector.buffers) {
       const bytes = compression ? compress(buffer, compression) : buffer;
       buffers.push([size, bytes.length]);
@@ -119,7 +124,10 @@ function encodeBatch(columns: readonly Vector[], rows: number, custom: Metadata,
   }
   columns.forEach(visit);
   const codec = compression ? table(byte(compression === 'lz4' ? 0 : 1)) : undefined;
-  const record = table(long(rows), pairs(nodes), pairs(buffers), codec);
+  const record = variadic.length
+    ? table(long(rows), pairs(nodes), pairs(buffers), codec,
+      structs(variadic, 8, (view, pos, count) => view.setBigInt64(pos, BigInt(count), true)))
+    : table(long(rows), pairs(nodes), pairs(buffers), codec);
   const header = dictionary
     ? frame(2, table(long(dictionary.id), record, byte(+dictionary.delta)), size)
     : frame(3, record, size, custom);

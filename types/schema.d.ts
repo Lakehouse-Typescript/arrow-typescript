@@ -12,7 +12,7 @@ export declare const numericArrays: {
 };
 export type NumericType = keyof typeof numericArrays;
 export type TypedArray = Int8Array | Uint8Array | Int16Array | Uint16Array | Int32Array | Uint32Array | Float32Array | Float64Array | BigInt64Array | BigUint64Array;
-export type Primitive = NumericType | 'float16' | 'largeBinary' | 'largeUtf8' | 'null' | 'bool' | 'utf8' | 'binary' | 'date32' | 'date64';
+export type Primitive = NumericType | 'float16' | 'null' | 'bool' | 'date32' | 'date64' | 'utf8' | 'largeUtf8' | 'utf8View' | 'binary' | 'largeBinary' | 'binaryView';
 export type TimeUnit = 's' | 'ms' | 'us' | 'ns';
 export type DataType = Primitive | {
     readonly kind: 'timestamp';
@@ -51,7 +51,7 @@ export type DataType = Primitive | {
     readonly kind: 'struct';
     readonly fields: readonly Field[];
 };
-export type ValueOf<T extends DataType> = T extends 'null' ? null : T extends 'bool' ? boolean : T extends 'utf8' | 'largeUtf8' ? string : T extends 'binary' | 'largeBinary' | {
+export type ValueOf<T extends DataType> = T extends 'null' ? null : T extends 'bool' ? boolean : T extends 'utf8' | 'largeUtf8' | 'utf8View' ? string : T extends 'binary' | 'largeBinary' | 'binaryView' | {
     kind: 'fixedSizeBinary';
 } ? Uint8Array : T extends 'int64' | 'uint64' | 'date64' | {
     kind: 'timestamp' | 'duration' | 'decimal';

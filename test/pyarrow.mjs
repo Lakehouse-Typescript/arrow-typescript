@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   Table, RecordBatch, tableFromArrays, decimal, field, fixedSizeList, largeList, list, mapType, openIPCFileAsync,
-  schema, struct, tableFromIPC, tableFromRows, tableToIPC, timestamp, union, vectorFromArray, vectorFromBuffers,
+  schema, struct, tableFromIPC, tableFromRows, tableToIPC, timestamp, union, Vector, vectorFromArray, vectorFromBuffers,
 } from 'arrow-typescript';
 
 const s = schema([
@@ -47,12 +47,22 @@ const views = tableFromArrays({
     ],
   }),
 });
+const byteViews = tableFromArrays({
+  text: vectorFromArray(['東京東京', '東京東京!', null, ''], 'utf8View'),
+  data: Vector.concat('binaryView', [
+    vectorFromArray([new Uint8Array(64).fill(255), null], 'binaryView'),
+    vectorFromArray([Uint8Array.of(0, 255), new Uint8Array(32).fill(42)], 'binaryView'),
+  ]),
+  items: vectorFromArray([[], ['inline', null], null, ['a long string value']], list('utf8View')),
+  id: Int32Array.of(10, 20, 30, 40),
+});
 const dir = mkdtempSync(join(tmpdir(), 'arrow-interop-'));
 try {
   for (const format of ['file', 'stream']) writeFileSync(join(dir, 'ts.' + format), tableToIPC(table, format));
   const dict = tableFromArrays({ label: ['a', null, 'b'] }).concat(tableFromArrays({ label: ['b', 'c'] }));
   for (const format of ['file', 'stream']) {
     writeFileSync(join(dir, 'ts.views.' + format), tableToIPC(views, format));
+    writeFileSync(join(dir, 'ts.bytes.' + format), tableToIPC(byteViews, format, { compression: 'lz4' }));
     writeFileSync(join(dir, 'ts.dict.' + format), tableToIPC(dict, format, { dictionaryColumns: ['label'], compression: 'lz4' }));
   }
   const data = tableFromArrays({ repeated: new Int32Array(80000).fill(42), tiny: new Array(80000).fill(null) },
@@ -81,6 +91,12 @@ try {
       assert.deepEqual(column.buffers[0], Uint8Array.of(5, 9, 5, 9));
       assert.deepEqual(column.compact().children.map(c => c.toArray()), [[1n, null], ['a', 'b']]);
     }
+    const bytes = readFileSync(join(dir, 'py.bytes.' + format));
+    const decoded = tableFromIPC(bytes);
+    assert.deepEqual(decoded.schema, byteViews.schema);
+    assert.deepEqual(decoded.toArray(), byteViews.toArray());
+    assert.deepEqual(tableFromIPC(bytes, { columns: ['id'], maxDecodedBytes: 16 }).toArray(),
+      byteViews.select(['id']).toArray());
     const result = tableFromIPC(new Uint8Array(readFileSync(join(dir, 'py.' + format))));
     assert.deepEqual(result.schema, s);
     assert.deepEqual(result.toArray(), rows);
@@ -98,6 +114,7 @@ try {
     assert.deepEqual(dict.getChild('label').toArray(), ['a', null, 'b', 'b', 'c']);
   }
   for (const [name, columns] of [
+    ['py.bytes', ['items', 'data']], ['py.bytes', ['id']],
     ['py', ['medium', 'tags', 'at', 'id']], ['nested', ['details']], ['nested', ['id']],
     ['v4', ['pairs', 'choice']], ['v5', ['pairs']], ['dict', ['label']], ['py.lz4', ['repeated']], ['py.zstd', ['tiny']],
   ]) {

@@ -2,10 +2,30 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { dictionaryFromArray, tableFromArrays, field, list, schema, struct, tableFromIPC, tableFromRows, tableToIPC } from 'arrow-typescript';
+import {
+  dictionaryFromArray, tableFromArrays, field, list, schema, struct, tableFromIPC, tableFromRows, tableToIPC, vectorFromArray,
+} from 'arrow-typescript';
 
 const arrow = await import(process.env.ARROW_JS ? pathToFileURL(process.env.ARROW_JS).href : 'apache-arrow');
 for (const format of ['file', 'stream']) {
+  test('Apache Arrow JS exchanges UTF-8 and binary views in a ' + format, () => {
+    const text = ['short', null, '東京東京', '東京東京!', 'x'.repeat(256)];
+    const binary = [Uint8Array.of(0, 255), new Uint8Array(), null, new Uint8Array(13).fill(255), new Uint8Array(12)];
+    const table = tableFromArrays({ text: vectorFromArray(text, 'utf8View'), binary: vectorFromArray(binary, 'binaryView') });
+    const native = arrow.tableFromIPC(tableToIPC(table, format));
+    assert.ok(native.getChild('text').type instanceof arrow.Utf8View);
+    assert.ok(native.getChild('binary').type instanceof arrow.BinaryView);
+    assert.deepEqual([...native.getChild('text')], text);
+    assert.deepEqual([...native.getChild('binary')], binary);
+    const source = new arrow.Table({
+      text: arrow.vectorFromArray(text, new arrow.Utf8View()),
+      binary: arrow.vectorFromArray(binary, new arrow.BinaryView()),
+    });
+    const result = tableFromIPC(arrow.tableToIPC(source, format));
+    assert.deepEqual(result.toArray(), table.toArray());
+    assert.deepEqual(result.schema.fields.map(f => f.type), ['utf8View', 'binaryView']);
+  });
+
   test('Apache Arrow JS round-trips sliced dense and sparse unions in a ' + format, () => {
     const source = readFileSync(new URL('./fixtures/union-v4.' + format, import.meta.url));
     const sliced = tableFromIPC(source).slice(1);

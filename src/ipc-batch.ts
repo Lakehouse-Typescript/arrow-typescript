@@ -1,5 +1,6 @@
 import { ChunkedVector } from './chunked.js';
 import { countValid } from './bitmap.js';
+import { isByteView, validateViews } from './byte-view.js';
 import { DictionaryVector } from './dictionary.js';
 import { decompress } from './compression.js';
 import type { Compression } from './ipc-options.js';
@@ -145,9 +146,10 @@ export class BatchReader {
     let remaining = this.maxDecodedBytes;
     const rows = readCount(header.long(0));
     const nodes = header.vector(1, 16), buffers = header.vector(2, 16);
+    const variadic = header.vector(4, 8);
     const plan = 'subarray' in body ? undefined : body.ranges;
     let collect: BufferPlan['ranges'] | undefined;
-    let node = 0, buffer = 0;
+    let node = 0, buffer = 0, viewIndex = 0;
     function nextBuffer(minimum: number, skip = false): Uint8Array {
       check(buffer < buffers.length, 'missing buffer');
       const p = buffers.start + (buffer++) * 16;
@@ -217,7 +219,20 @@ export class BatchReader {
         if (numeric) data.push(nextBuffer(length * numericArrays[numeric].BYTES_PER_ELEMENT, skip));
         else if (type === 'float16') data.push(nextBuffer(length * 2, skip));
         else if (type === 'bool') data.push(nextBuffer(bitmapSize, skip));
-        else if (offsetWidth(type)) {
+        else if (isByteView(type)) {
+          // Consume counts in physical field order, including skipped subtrees.
+          check(viewIndex < variadic.length, 'missing variadic buffer count');
+          const count = Number(header.data.getBigInt64(variadic.start + 8 * viewIndex++, true));
+          const views = nextBuffer(length * 16, skip);
+          check(count >= 0 && count <= buffers.length - buffer, 'invalid variadic buffer count');
+          data.push(views);
+          for (let i = 0; i < count; i++) {
+            const payload = nextBuffer(0, skip);
+            if (!skip) data.push(payload);
+          }
+          if (skip) return;
+          return makeVector(type, { length, nullCount, buffers: data, children }, 0, !validateViews(data, length));
+        } else if (offsetWidth(type)) {
           const width = offsetWidth(type);
           const offsets = nextBuffer(length ? width * (length + 1) : 0, skip);
           if (skip) {
@@ -279,6 +294,7 @@ export class BatchReader {
       const column = read(source.fields[i]!, rows, !!plan || slot < 0);
       if (column) columns[slot] = column;
     }
+    check(viewIndex === variadic.length, 'unexpected variadic buffer counts');
     check(node === nodes.length && buffer === buffers.length, 'unexpected field nodes or buffers');
     return new RecordBatch(output, columns, rows, message.metadata);
   }

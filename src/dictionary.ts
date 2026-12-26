@@ -51,7 +51,8 @@ export class DictionaryVector<T extends DataType = DataType> extends DeferredVec
     this.dictionary = dictionary;
     this.validity = indices.nullCount ? indices.buffers[0] : undefined;
     // Cache only immutable strings. Keep high-cardinality dictionaries bounded.
-    if ((dictionary.type === 'utf8' || dictionary.type === 'largeUtf8') && dictionary.length <= 65536) {
+    if ((dictionary.type === 'utf8' || dictionary.type === 'largeUtf8' || dictionary.type === 'utf8View')
+        && dictionary.length <= 65536) {
       this.strings = [];
     }
   }

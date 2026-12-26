@@ -73,6 +73,28 @@ console.log(readings.getChild('price')?.get(0)); // 1299n represents 12.99
   their views. Binary values are byte views. Copy a view with `new Uint8Array(view)`
   when you need separate ownership.
 
+## Read and write UTF-8 and binary views
+
+Use `'utf8View'` (PyArrow `string_view`) or `'binaryView'` for Arrow view
+columns. Values up to 12 bytes fit inside a 16-byte descriptor. Longer
+values can share ranges of one or more payload buffers. Type inference
+continues to use `'utf8'` and `'binary'` for ordinary arrays.
+
+```ts
+import { tableFromArrays, tableFromIPC, tableToIPC, vectorFromArray } from 'arrow-typescript';
+
+const city = vectorFromArray(['Hanoi', null, 'Ho Chi Minh City'], 'utf8View');
+const file = tableToIPC(tableFromArrays({ city, id: Int32Array.of(1, 2, 3) }), 'file');
+console.log(tableFromIPC(file).getChild('city')?.type); // utf8View
+console.log(tableFromIPC(file, { columns: ['id'] }).numRows); // 3
+```
+
+For existing view buffers, pass the descriptors as `data` and the ordered
+payload buffers as `dataBuffers` to `vectorFromBuffers`. Slicing shares
+storage. Serialization keeps only referenced ranges. Raw IPC layouts expose
+`variadicBufferCounts` in schema traversal order, including a zero for each
+view column with no external buffers.
+
 ## Work with repeated strings
 
 Plain UTF-8 and Large UTF-8 vectors reuse decoded labels during scans.
@@ -242,7 +264,8 @@ offsets through their regular and large variants.
 | Null, Boolean | null, boolean |
 | Int8/16/32, UInt8/16/32, Float16/32/64 | number |
 | Int64, UInt64 | bigint |
-| Utf8, LargeUtf8, Binary, LargeBinary, fixed-size binary | string, Uint8Array |
+| Utf8, LargeUtf8, Utf8View | string |
+| Binary, LargeBinary, BinaryView, fixed-size binary | Uint8Array |
 | Decimal32/64/128/256 | unscaled bigint with precision and scale in the schema |
 | Date32, Date64 | number of days, bigint milliseconds since epoch |
 | Time, Timestamp, Duration | number for Time32, bigint for 64-bit counts in the declared unit |

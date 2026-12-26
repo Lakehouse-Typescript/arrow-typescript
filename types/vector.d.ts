@@ -65,6 +65,8 @@ export interface VectorBuffers {
     nullCount?: number;
     nullBitmap?: Uint8Array;
     data?: ArrayBufferView;
+    /** For utf8View and binaryView, data contains 16-byte views indexing these payload buffers. */
+    dataBuffers?: readonly Uint8Array[];
     valueOffsets?: ArrayBufferView;
     typeIds?: Int8Array | Uint8Array;
     children?: readonly Vector[];

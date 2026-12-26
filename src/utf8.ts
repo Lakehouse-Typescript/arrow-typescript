@@ -60,7 +60,7 @@ export class Utf8Cache {
   }
 }
 
-function byteLength(text: string) {
+export function byteLength(text: string) {
   let length = text.length;
   // An ASCII prefix already has the correct byte count.
   let i = 0;
@@ -80,7 +80,15 @@ function byteLength(text: string) {
 }
 
 // Avoid creating a destination view and invoking encodeInto for each short label.
-function writeUtf8(text: string, data: Uint8Array, pos: number) {
+export function writeUtf8(text: string, data: Uint8Array, pos: number, length: number) {
+  if (text.length > 64) {
+    encoder.encodeInto(text, data.subarray(pos, pos + length));
+    return;
+  }
+  if (length === text.length) {
+    for (let j = 0; j < length; ++j) data[pos + j] = text.charCodeAt(j);
+    return;
+  }
   for (let i = 0; i < text.length; i++) {
     const c = text.codePointAt(i)!;
     if (c < 128) data[pos++] = c;
@@ -122,11 +130,7 @@ export function packBytes(values: ArrayLike<unknown>, utf8: boolean, large: bool
     if (value == null) continue;
     const start = Number(offsets[i]);
     if (typeof value === 'string') {
-      const end = Number(offsets[i + 1]);
-      if (end - start === value.length && value.length <= 64) {
-        for (let j = 0; j < value.length; ++j) data[start + j] = value.charCodeAt(j);
-      } else if (value.length <= 64) writeUtf8(value, data, start);
-      else encoder.encodeInto(value, data.subarray(start, end));
+      writeUtf8(value, data, start, Number(offsets[i + 1]) - start);
     } else data.set(value as Uint8Array, start);
   }
   return { offsets, data };

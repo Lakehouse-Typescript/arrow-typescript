@@ -219,12 +219,15 @@ export interface IPCBatchLayout {
   readonly length: number;
   readonly nodes: readonly { length: number; nullCount: number }[];
   readonly buffers: readonly { offset: number; length: number }[];
+  /** Number of payload buffers per binaryView or utf8View field in schema traversal order. */
+  readonly variadicBufferCounts?: readonly number[];
   readonly compression?: 'lz4' | 'zstd';
 }
 
 function layout(header: Meta, body: Uint8Array): IPCBatchLayout {
   const nodes = header.vector(1, 16);
   const buffers = header.vector(2, 16);
+  const variadic = header.vector(4, 8);
   const read = (pos: number) => size(header.data.getBigInt64(pos, true));
   const codec = header.slot(3) ? header.table(3) : undefined;
   if (codec) check(codec.byte(0) <= 1 && codec.byte(1) === 0, 'unsupported compression');
@@ -238,6 +241,8 @@ function layout(header: Meta, body: Uint8Array): IPCBatchLayout {
       check(offset + length <= body.length, 'buffer bounds');
       return { offset, length };
     }),
+    ...(variadic.length && { variadicBufferCounts: Array.from({ length: variadic.length },
+      (_, i) => read(variadic.start + i * 8)) }),
     ...(codec && { compression: codec.byte(0) ? 'zstd' : 'lz4' }),
   };
 }

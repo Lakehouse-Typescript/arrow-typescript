@@ -30,6 +30,15 @@ nested = pa.table({
     "details": pa.StructArray.from_arrays([d1], names=["label"]),
     "id": pa.array([10, 20, 30], pa.int32()),
 })
+byte_views = pa.table({
+    "text": pa.array(["東京東京", "東京東京!", None, ""], pa.string_view()),
+    "data": pa.concat_arrays([
+        pa.array([b"\xff" * 64, None], pa.binary_view()),
+        pa.array([b"\x00\xff", b"*" * 32], pa.binary_view()),
+    ]),
+    "items": pa.array([[], ["inline", None], None, ["a long string value"]], pa.list_(pa.string_view())),
+    "id": pa.array([10, 20, 30, 40], pa.int32()),
+})
 for fmt in ["file", "stream"]:
     open_reader = getattr(pa.ipc, "open_" + fmt)
     open_writer = getattr(pa.ipc, "new_" + fmt)
@@ -42,6 +51,13 @@ for fmt in ["file", "stream"]:
         labels = reader.read_all().column("label")
         assert pa.types.is_dictionary(labels.type)
         assert labels.to_pylist() == ["a", None, "b", "b", "c"]
+    with open_reader(str(root / ("ts.bytes." + fmt))) as reader:
+        result = reader.read_all()
+        result.validate(full=True)
+        assert result.equals(byte_views), result
+    options = pa.ipc.IpcWriteOptions(compression="zstd")
+    with open_writer(str(root / ("py.bytes." + fmt)), byte_views.schema, options=options) as writer:
+        writer.write_table(byte_views)
     with open_reader(str(root / ("ts.views." + fmt))) as reader:
         views = reader.read_all()
         views.validate(full=True)

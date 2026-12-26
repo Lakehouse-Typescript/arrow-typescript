@@ -7,7 +7,8 @@ export const numericArrays = {
 export type NumericType = keyof typeof numericArrays;
 export type TypedArray = Int8Array | Uint8Array | Int16Array | Uint16Array | Int32Array | Uint32Array
   | Float32Array | Float64Array | BigInt64Array | BigUint64Array;
-export type Primitive = NumericType | 'float16' | 'largeBinary' | 'largeUtf8' | 'null' | 'bool' | 'utf8' | 'binary' | 'date32' | 'date64';
+export type Primitive = NumericType | 'float16' | 'null' | 'bool' | 'date32' | 'date64'
+  | 'utf8' | 'largeUtf8' | 'utf8View' | 'binary' | 'largeBinary' | 'binaryView';
 export type TimeUnit = 's' | 'ms' | 'us' | 'ns';
 export type DataType = Primitive
   | { readonly kind: 'timestamp'; readonly unit: TimeUnit; readonly timezone?: string }
@@ -24,8 +25,8 @@ export type DataType = Primitive
 export type ValueOf<T extends DataType> =
   T extends 'null' ? null :
   T extends 'bool' ? boolean :
-  T extends 'utf8' | 'largeUtf8' ? string :
-  T extends 'binary' | 'largeBinary' | { kind: 'fixedSizeBinary' } ? Uint8Array :
+  T extends 'utf8' | 'largeUtf8' | 'utf8View' ? string :
+  T extends 'binary' | 'largeBinary' | 'binaryView' | { kind: 'fixedSizeBinary' } ? Uint8Array :
   T extends 'int64' | 'uint64' | 'date64' | { kind: 'timestamp' | 'duration' | 'decimal' } ? bigint :
   T extends { kind: 'time'; unit: infer U } ? U extends 's' | 'ms' ? number : bigint :
   T extends { kind: 'map' } ? readonly (readonly [unknown, unknown])[] :
@@ -129,7 +130,8 @@ export function offsetWidth(type: DataType): 0 | 4 | 8 {
 
 export function validateType(type: DataType): void {
   if (typeof type === 'string') {
-    if (Object.hasOwn(numericArrays, type) || ['null', 'bool', 'float16', 'utf8', 'binary', 'largeUtf8', 'largeBinary', 'date32', 'date64'].includes(type)) return;
+    if (Object.hasOwn(numericArrays, type) || ['null', 'bool', 'float16', 'date32', 'date64',
+      'utf8', 'binary', 'largeUtf8', 'largeBinary', 'utf8View', 'binaryView'].includes(type)) return;
   } else if (type) {
     switch (type.kind) {
       case 'list': case 'largeList': validateField(type.child); return;
