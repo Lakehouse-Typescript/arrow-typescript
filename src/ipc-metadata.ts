@@ -167,8 +167,9 @@ export function decodeSchema(header: Meta) {
 
 export function decodeMessage(bytes: Uint8Array) {
   const message = new Meta(view(bytes));
-  check([3, 4].includes(message.short(0)), 'unsupported metadata version');
+  const version = message.short(0);
+  check(version === 3 || version === 4, 'unsupported metadata version');
   const kind = message.byte(1);
   check(kind === 1 || kind === 2 || kind === 3, 'unsupported message');
-  return { kind, header: message.table(2), length: size(message.long(3)), metadata: message.metadata(4) };
+  return { version, kind, header: message.table(2), length: size(message.long(3)), metadata: message.metadata(4) };
 }

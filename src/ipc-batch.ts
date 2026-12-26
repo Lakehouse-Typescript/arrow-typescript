@@ -3,13 +3,14 @@ import { countValid } from './bitmap.js';
 import { DictionaryVector } from './dictionary.js';
 import { decompress } from './compression.js';
 import type { Compression } from './ipc-options.js';
-import { check, decodeSchema, size, view, type Meta } from './ipc-metadata.js';
-import { equal, field, numericArrays, offsetWidth, physical, schema, type Field, type Metadata, type Schema } from './schema.js';
+import { check, size, view, type decodeMessage, type decodeSchema, type Meta } from './ipc-metadata.js';
+import { equal, field, numericArrays, offsetWidth, physical, schema, type Field, type Schema } from './schema.js';
 import { RecordBatch } from './table.js';
 import { makeVector, type Vector, vectorFromArray } from './vector.js';
 
 const empty = new Uint8Array();
 const discard = { schema: schema([]), slots: [-1] };
+type Message = ReturnType<typeof decodeMessage>;
 type SchemaInfo = ReturnType<typeof decodeSchema>;
 export interface BatchBody {
   readonly length: number;
@@ -81,27 +82,28 @@ export class BatchReader {
 
   // Walk the same physical layout as decode, including nested and dictionary
   // fields. The planning pass only visits descriptors and never updates state.
-  ranges(header: Meta, length: number, dictionary: boolean) {
-    const plan: BufferPlan = { length, ranges: [] };
-    if (dictionary) {
-      const { source, skippedBases } = this.dictionaryInfo(header);
-      this.decode(header.table(1), plan, {}, source, skippedBases ? discard : undefined);
+  ranges(message: Message) {
+    const plan: BufferPlan = { length: message.length, ranges: [] };
+    if (message.kind === 2) {
+      const { source, skippedBases } = this.dictionaryInfo(message.header);
+      this.decode(message, plan, source, skippedBases ? discard : undefined);
     } else {
-      this.decode(header, plan, {}, this.info.schema, this.projection);
+      this.decode(message, plan, this.info.schema, this.projection);
     }
     return plan.ranges;
   }
 
-  dictionary(header: Meta, body: BatchBody) {
-    const { id, entry, source, skippedBases } = this.dictionaryInfo(header);
+  dictionary(message: Message, body: BatchBody) {
+    const delta = message.header.byte(2);
+    const { id, entry, source, skippedBases } = this.dictionaryInfo(message.header);
     if (skippedBases) {
-      check(!header.byte(2) || skippedBases.has(id), 'dictionary delta without base');
-      this.decode(header.table(1), body, {}, source, discard);
+      check(!delta || skippedBases.has(id), 'dictionary delta without base');
+      this.decode(message, body, source, discard);
       skippedBases.add(id);
       return;
     }
-    const values = this.decode(header.table(1), body, {}, source).columns[0]!;
-    if (header.byte(2)) {
+    const values = this.decode(message, body, source).columns[0]!;
+    if (delta) {
       const previous = this.values.get(id);
       check(previous, 'dictionary delta without base');
       if (!values.length) return;
@@ -124,14 +126,15 @@ export class BatchReader {
     }
   }
 
-  batch(header: Meta, body: BatchBody, metadata: Metadata): RecordBatch {
-    return this.decode(header, body, metadata, this.info.schema, this.projection);
+  batch(message: Message, body: BatchBody): RecordBatch {
+    return this.decode(message, body, this.info.schema, this.projection);
   }
 
   private decode(
-    header: Meta, body: BatchBody | BufferPlan, metadata: Metadata, source: Schema,
+    message: Message, body: BatchBody | BufferPlan, source: Schema,
     projection?: { schema: Schema; slots: ArrayLike<number> },
   ): RecordBatch {
+    const header = message.kind === 2 ? message.header.table(1) : message.header;
     let compression: Compression | undefined;
     if (header.slot(3)) {
       const codec = header.table(3);
@@ -187,6 +190,9 @@ export class BatchReader {
         check(nullCount === length, 'null vector count');
       } else if (typeof type === 'object' && 'typeIds' in type) {
         check(!nullCount, 'union validity');
+        // V4 includes a validity buffer descriptor before the type IDs.
+        // V5 omits it. Both versions can use the same framing prefix.
+        if (message.version === 3) nextBuffer(0, skip);
         const ids = nextBuffer(length, skip);
         data.push(ids);
         const dense = type.kind === 'denseUnion';
@@ -277,6 +283,6 @@ export class BatchReader {
       if (column) columns[slot] = column;
     }
     check(node === nodes.length && buffer === buffers.length, 'unexpected field nodes or buffers');
-    return new RecordBatch(output, columns, rows, metadata);
+    return new RecordBatch(output, columns, rows, message.metadata);
   }
 }

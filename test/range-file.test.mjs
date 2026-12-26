@@ -76,7 +76,7 @@ test('skipped dictionaries and count-only reads fetch headers without any body b
 });
 
 test('existing Arrow JS and legacy IPC files support full and projected range reads', async () => {
-  for (const name of ['dictionary', 'legacy']) {
+  for (const name of ['dictionary', 'legacy', 'union-v4']) {
     const bytes = readFileSync(new URL('./fixtures/' + name + '.file', import.meta.url));
     const expected = openIPCFile(bytes);
     for (const columns of [undefined, [], [expected.schema.fields.at(-1).name]]) {

@@ -165,3 +165,27 @@ test('IPC writers and readers agree on the maximum field depth', async () => {
   await assert.rejects(writeIPCStream(tooDeep, []).next(), /schema nesting limit/);
   assert.throws(() => createIPCMessageWriter(tooDeep), /schema nesting limit/);
 });
+
+test('PyArrow V4 unions consume a validity slot even with modern framing and projection', async () => {
+  const values = [1n, 'a', null, 'b'];
+  const after = [1n, 2n, 3n, 4n];
+  for (const format of ['file', 'stream']) {
+    // PyArrow 25.0.1, IpcWriteOptions(metadata_version=MetadataVersion.V4).
+    const bytes = readFileSync(new URL('./fixtures/union-v4.' + format, import.meta.url));
+    const table = tableFromIPC(bytes);
+    for (const name of ['dense', 'sparse']) {
+      const col = table.getChild(name);
+      assert.deepEqual(col.toArray(), values);
+      assert.deepEqual(col.buffers[0], Uint8Array.of(5, 9, 5, 9));
+      assert.deepEqual(tableFromIPC(bytes, { columns: [name] }).getChild(name).toArray(), values);
+    }
+    const options = { columns: ['after'], maxDecodedBytes: 32 };
+    assert.deepEqual(tableFromIPC(bytes, options).getChild('after').toArray(), after);
+    assert.equal(tableFromIPC(bytes, { columns: [], maxDecodedBytes: 0 }).numRows, 4);
+    assert.deepEqual(tableFromIPC(tableToIPC(table, format)).toArray(), table.toArray());
+    if (format === 'stream') {
+      const [batch] = await Array.fromAsync(readIPCStream([bytes.subarray(0, 5), bytes.subarray(5)]));
+      assert.deepEqual(batch.toArray(), table.toArray());
+    }
+  }
+});

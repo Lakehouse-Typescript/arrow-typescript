@@ -172,7 +172,7 @@ export async function rangeFileBlocks(source: IPCRangeSource, limits: ReadSettin
     const { offset, metadataLength, bodyStart, bodyLength } = index.locate(kind, i);
     const message = blockMessage(await readAt(offset, metadataLength), kind, bodyLength, limits);
     const body = limits.columns
-      ? await readBuffers(readMany, bodyStart, bodyLength, reader.ranges(message.header, bodyLength, kind === 2))
+      ? await readBuffers(readMany, bodyStart, bodyLength, reader.ranges(message))
       : await readAt(bodyStart, bodyLength);
     return { message, body };
   }
