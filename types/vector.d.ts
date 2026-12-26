@@ -40,6 +40,7 @@ export declare class Vector<T extends DataType = DataType> implements Iterable<V
     private byteWidth;
     /** Combine column buffers directly, including sliced chunks and offset-based child arrays. */
     static concat<T extends DataType>(type: T, parts: readonly Vector<T>[]): Vector<T>;
+    private isPacked;
     /** Rebase the physical buffers to row zero for IPC without materializing JavaScript rows. */
     compact(): Vector<T>;
     [Symbol.iterator](): IterableIterator<ValueOf<T> | null>;

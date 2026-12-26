@@ -268,7 +268,7 @@ Map or an array of key-value pairs. Large byte columns use `'largeUtf8'` and
 - `npm run build` transforms the TypeScript source with Node’s built-in
   `stripTypeScriptTypes` and copies the checked-in declarations into `dist`.
 - `npm test` builds and runs the offline suite, including independent IPC
-  fixtures from Apache Arrow JS 21.2.0 and PyArrow 27.0.0.
+  fixtures from Apache Arrow JS 21.2.0 and PyArrow 25.0.1 and 27.0.0.
 - `npm run test:package` uses an empty npm cache to build, test, pack, install
   and run the examples offline. `npm pack` creates an installable tarball.
 
@@ -292,6 +292,10 @@ Licensed under Apache-2.0.
 wraps typed data directly. Nested columns accept `children`, variable-length
 columns accept `valueOffsets`, and `nullBitmap` marks valid rows with set bits.
 The caller owns the buffers and keeps them stable for the vector's lifetime.
+A buffer may have spare capacity. IPC writers trim it to the column length,
+clear unused bitmap bits and rebase nonzero offsets. A list or map can
+reference a subrange of its child, including a sliced map entry struct.
+These operations leave the input views unchanged.
 
 For Flight and other framed transports, send the `schema` message from
 `createIPCMessageWriter(schema)` first, then each message from `write(batch)`.

@@ -220,13 +220,21 @@ export interface Layout {
   children: readonly Vector[];
 }
 
-function aligned(bytes: Uint8Array, width: number) {
-  return bytes.byteOffset % width ? new Uint8Array(bytes) : bytes;
+function aligned(bytes: Uint8Array, width: number, count: number) {
+  return bytes.byteOffset % width ? new Uint8Array(bytes.subarray(0, count * width)) : bytes;
+}
+
+function packedBitmap(bytes: Uint8Array, length: number) {
+  const tail = length & 7;
+  return bytes.length === Math.ceil(length / 8) && (!tail || !(bytes[bytes.length - 1]! >>> tail));
 }
 
 function bitmapRange(bytes: Uint8Array, offset: number, length: number) {
   if (!length) return empty;
-  if (offset % 8 === 0 && length % 8 === 0) return bytes.subarray(offset / 8, (offset + length) / 8);
+  if (offset % 8 === 0) {
+    const range = bytes.subarray(offset / 8, Math.ceil((offset + length) / 8));
+    if (packedBitmap(range, length)) return range;
+  }
   const result = new Uint8Array(Math.ceil(length / 8));
   appendBits(result, 0, bytes, offset, length);
   return result;
@@ -257,15 +265,15 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
     const numeric = physical(type);
     if (numeric) {
       const Ctor: new (buffer: ArrayBufferLike, offset: number, length: number) => TypedArray = numericArrays[numeric];
-      const data = aligned(this.buffers[1]!, numericArrays[numeric].BYTES_PER_ELEMENT);
+      const data = aligned(this.buffers[1]!, numericArrays[numeric].BYTES_PER_ELEMENT, offset + this.length);
       this.numbers = new Ctor(data.buffer, data.byteOffset, offset + this.length);
     } else if (type === 'float16') {
-      const data = aligned(this.buffers[1]!, 2);
+      const data = aligned(this.buffers[1]!, 2, offset + this.length);
       this.numbers = new Uint16Array(data.buffer, data.byteOffset, offset + this.length);
     } else if (offsetWidth(type)) {
       const width = offsetWidth(type);
-      const data = aligned(this.buffers[1]!, width);
       const count = offset + this.length + 1;
+      const data = aligned(this.buffers[1]!, width, count);
       this.offsets = width === 8 ? new BigInt64Array(data.buffer, data.byteOffset, count)
         : new Int32Array(data.buffer, data.byteOffset, count);
     }
@@ -440,9 +448,29 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
     return makeVector(type, { length, nullCount, buffers, children });
   }
 
+  // External buffers can have spare capacity even when the vector starts at row zero.
+  // The IPC writer visits children separately, so only check this level's ranges.
+  private isPacked(): boolean {
+    const { type, length, buffers } = this;
+    if (type === 'null') return true;
+    if (typeof type === 'object' && 'typeIds' in type) {
+      if (buffers[0]!.length !== length) return false;
+      if (type.kind === 'sparseUnion') return true;
+      if (buffers[1]!.length !== length * 4) return false;
+      return packedUnionChildren(this, type.typeIds);
+    }
+    if (!packedBitmap(buffers[0]!, this.nullCount ? length : 0)) return false;
+    if (type === 'bool') return packedBitmap(buffers[1]!, length);
+    if (this.offsets) {
+      return buffers[1]!.length === this.offsets.byteLength && Number(this.offsets[0]) === 0 &&
+        Number(this.offsets[length]) === (this.children[0]?.length ?? buffers[2]!.length);
+    }
+    return buffers.length === 1 || buffers[1]!.length === length * this.byteWidth();
+  }
+
   /** Rebase the physical buffers to row zero for IPC without materializing JavaScript rows. */
   compact(): Vector<T> {
-    if (!this.isSlice) return this;
+    if (!this.isSlice && !this.offset && this.isPacked()) return this;
     const { type, length, nullCount, offset } = this;
     if (typeof type === 'object' && 'typeIds' in type) return combineUnions(type, [this], length);
     const end = offset + length;
@@ -453,13 +481,18 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
       buffers.push(bitmapRange(this.buffers[1]!, offset, length));
     } else if (this.offsets) {
       const first = Number(this.offsets[offset]), last = Number(this.offsets[end]);
-      const large = this.offsets instanceof BigInt64Array;
-      const offsets = large ? new BigInt64Array(length + 1) : new Int32Array(length + 1);
-      for (let i = 1; i <= length; i++) {
-        const value = Number(this.offsets[offset + i]) - first;
-        offsets[i] = large ? BigInt(value) : value;
+      if (!first) {
+        const width = this.offsets.BYTES_PER_ELEMENT;
+        buffers.push(this.buffers[1]!.subarray(offset * width, (end + 1) * width));
+      } else {
+        const large = this.offsets instanceof BigInt64Array;
+        const offsets = large ? new BigInt64Array(length + 1) : new Int32Array(length + 1);
+        for (let i = 1; i <= length; i++) {
+          const value = Number(this.offsets[offset + i]) - first;
+          offsets[i] = large ? BigInt(value) : value;
+        }
+        buffers.push(bytesOf(offsets));
       }
-      buffers.push(bytesOf(offsets));
       if (typeof type === 'object') children.push(this.children[0]!.slice(first, last).compact());
       else buffers.push(this.buffers[2]!.subarray(first, last));
     } else if (typeof type === 'object' && type.kind === 'fixedSizeList') {
@@ -539,6 +572,18 @@ export function makeVector<T extends DataType>(type: T, layout: Layout, offset =
   if (type === 'utf8' || type === 'largeUtf8') return new Utf8Vector(type, layout, offset, isSlice);
   if (type === 'bool') return new BooleanVector(type, layout, offset, isSlice);
   return new Vector(type, layout, offset, isSlice);
+}
+
+function packedUnionChildren(vector: Vector, typeIds: readonly number[]) {
+  const ids = vector.buffers[0]!, bytes = vector.buffers[1]!;
+  const offsets = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const counts = new Int32Array(128);
+  for (let i = 0; i < ids.length; ++i) {
+    const id = ids[i]!;
+    if (offsets.getInt32(i * 4, true) !== counts[id]) return false;
+    counts[id]!++;
+  }
+  return vector.children.every((child, i) => child.length === counts[typeIds[i]!]);
 }
 
 // Rebase child offsets while retaining each selected value's original type id.
