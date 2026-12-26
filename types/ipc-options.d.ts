@@ -1,3 +1,4 @@
+export declare const maxNestingDepth = 64;
 export type Compression = 'lz4' | 'zstd';
 export interface IPCWriteOptions {
     compression?: Compression;

@@ -11,6 +11,14 @@ import { makeVector, type Vector, vectorFromArray } from './vector.js';
 const empty = new Uint8Array();
 const discard = { schema: schema([]), slots: [-1] };
 type SchemaInfo = ReturnType<typeof decodeSchema>;
+export interface BatchBody {
+  readonly length: number;
+  subarray(start: number, end: number): Uint8Array;
+}
+interface BufferPlan {
+  length: number;
+  ranges: { offset: number; length: number }[];
+}
 
 function readCount(value: bigint) {
   check(value >= 0n && value <= 0x7fffffffn, 'record count outside int32 range');
@@ -61,19 +69,38 @@ export class BatchReader {
     this.schema = this.projection?.schema ?? info.schema;
   }
 
-  dictionary(header: Meta, body: Uint8Array) {
+  private dictionaryInfo(header: Meta) {
     const id = header.long(0);
     const entries = [...this.info.dictionaries.values()].filter(d => d.id === id);
     const entry = entries[0];
     check(entry && entries.every(d => equal(d.type, entry.type)), 'unknown or conflicting dictionary');
-    const s = schema([field('values', entry.type)]);
-    if (this.projection && !this.projection.dictionaries.has(id)) {
-      check(!header.byte(2) || this.projection.skippedBases.has(id), 'dictionary delta without base');
-      this.decode(header.table(1), body, {}, s, discard);
-      this.projection.skippedBases.add(id);
+    const skippedBases = this.projection && !this.projection.dictionaries.has(id)
+      ? this.projection.skippedBases : undefined;
+    return { id, entry, source: schema([field('values', entry.type)]), skippedBases };
+  }
+
+  // Walk the same physical layout as decode, including nested and dictionary
+  // fields. The planning pass only visits descriptors and never updates state.
+  ranges(header: Meta, length: number, dictionary: boolean) {
+    const plan: BufferPlan = { length, ranges: [] };
+    if (dictionary) {
+      const { source, skippedBases } = this.dictionaryInfo(header);
+      this.decode(header.table(1), plan, {}, source, skippedBases ? discard : undefined);
+    } else {
+      this.decode(header, plan, {}, this.info.schema, this.projection);
+    }
+    return plan.ranges;
+  }
+
+  dictionary(header: Meta, body: BatchBody) {
+    const { id, entry, source, skippedBases } = this.dictionaryInfo(header);
+    if (skippedBases) {
+      check(!header.byte(2) || skippedBases.has(id), 'dictionary delta without base');
+      this.decode(header.table(1), body, {}, source, discard);
+      skippedBases.add(id);
       return;
     }
-    const values = this.decode(header.table(1), body, {}, s).columns[0]!;
+    const values = this.decode(header.table(1), body, {}, source).columns[0]!;
     if (header.byte(2)) {
       const previous = this.values.get(id);
       check(previous, 'dictionary delta without base');
@@ -97,12 +124,12 @@ export class BatchReader {
     }
   }
 
-  batch(header: Meta, body: Uint8Array, metadata: Metadata): RecordBatch {
+  batch(header: Meta, body: BatchBody, metadata: Metadata): RecordBatch {
     return this.decode(header, body, metadata, this.info.schema, this.projection);
   }
 
   private decode(
-    header: Meta, body: Uint8Array, metadata: Metadata, source: Schema,
+    header: Meta, body: BatchBody | BufferPlan, metadata: Metadata, source: Schema,
     projection?: { schema: Schema; slots: ArrayLike<number> },
   ): RecordBatch {
     let compression: Compression | undefined;
@@ -114,6 +141,8 @@ export class BatchReader {
     let remaining = this.maxDecodedBytes;
     const rows = readCount(header.long(0));
     const nodes = header.vector(1, 16), buffers = header.vector(2, 16);
+    const plan = 'subarray' in body ? undefined : body.ranges;
+    let collect: BufferPlan['ranges'] | undefined;
     let node = 0, buffer = 0;
     function nextBuffer(minimum: number, skip = false): Uint8Array {
       check(buffer < buffers.length, 'missing buffer');
@@ -121,9 +150,16 @@ export class BatchReader {
       const offset = size(header.data.getBigInt64(p, true));
       const length = size(header.data.getBigInt64(p + 8, true));
       check(offset + length <= body.length, 'buffer bounds');
-      if (skip) {
+      if (skip || !('subarray' in body)) {
         // Check the descriptor without touching the encoded payload.
         check(length >= (compression && length ? 8 : minimum), 'buffer bounds');
+        if (collect && length) {
+          if (!compression) {
+            remaining -= length;
+            check(remaining >= 0, 'decoded buffer limit');
+          }
+          collect.push({ offset, length });
+        }
         return empty;
       }
       const bytes = body.subarray(offset, offset + length);
@@ -230,11 +266,14 @@ export class BatchReader {
       check(values || nullCount === length, 'missing dictionary');
       return new DictionaryVector(result, values ?? vectorFromArray([], f.type));
     };
-    const output = projection?.schema ?? source;
+    const output = plan ? discard.schema : projection?.schema ?? source;
     const columns = new Array<Vector>(output.fields.length);
     for (let i = 0; i < source.fields.length; i++) {
       const slot = projection ? projection.slots[i]! : i;
-      const column = read(source.fields[i]!, rows, slot < 0);
+      // During planning, visit every subtree in skip mode but collect ranges
+      // only for selected top-level fields and their descendants.
+      if (plan) collect = slot < 0 ? undefined : plan;
+      const column = read(source.fields[i]!, rows, !!plan || slot < 0);
       if (column) columns[slot] = column;
     }
     check(node === nodes.length && buffer === buffers.length, 'unexpected field nodes or buffers');

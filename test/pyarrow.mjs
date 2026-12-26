@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  Table, RecordBatch, tableFromArrays, decimal, field, fixedSizeList, largeList, list, mapType, schema, struct, tableFromIPC, tableFromRows, tableToIPC, timestamp,
+  Table, RecordBatch, tableFromArrays, decimal, field, fixedSizeList, largeList, list, mapType, openIPCFileAsync,
+  schema, struct, tableFromIPC, tableFromRows, tableToIPC, timestamp,
 } from 'arrow-typescript';
 
 const s = schema([
@@ -72,6 +73,24 @@ try {
       [10, 20, 30]);
     const dict = tableFromIPC(readFileSync(join(dir, 'dict.' + format)));
     assert.deepEqual(dict.getChild('label').toArray(), ['a', null, 'b', 'b', 'c']);
+  }
+  for (const [name, columns] of [
+    ['py', ['medium', 'tags', 'at', 'id']], ['nested', ['details']], ['nested', ['id']],
+    ['dict', ['label']], ['py.lz4', ['repeated']], ['py.zstd', ['tiny']],
+  ]) {
+    const bytes = readFileSync(join(dir, name + '.file'));
+    const expected = tableFromIPC(bytes, { columns });
+    const file = await openIPCFileAsync({
+      size: bytes.length, readAt: (offset, length) => bytes.subarray(offset, offset + length),
+    }, { columns });
+    assert.deepEqual(file.fileMetadata, expected.fileMetadata);
+    assert.deepEqual(file.schema, expected.schema);
+    assert.equal(file.numRecordBatches, expected.batches.length);
+    for (let i = file.numRecordBatches - 1; i >= 0; --i) {
+      const batch = await file.readBatch(i);
+      assert.deepEqual(batch.metadata, expected.batches[i].metadata);
+      for (const name of columns) assert.deepEqual(batch.getChild(name).toArray(), expected.batches[i].getChild(name).toArray());
+    }
   }
   console.log('PyArrow file and stream interoperability passed in both directions.');
 } finally {

@@ -95,6 +95,20 @@ The largest gains came from reusing repeated strings. Unique identifiers
 performed about the same in both builds. The [workflow list](WORKFLOWS.md)
 tracks nullable numeric and packed Boolean scans as workflows 5 and 38.
 
+## Reading file ranges
+
+Run `RUNS=21 npm run bench:ranges` with Node.js alone. Both methods read the
+last of eight 16,384-row batches and project the first and last of 24 columns.
+The other 22 columns contain nullable UTF-8 labels. The benchmark writes plain,
+LZ4 and Zstandard files to a temporary directory.
+
+`fullFile` reads the entire file before calling `openIPCFile`. `ranges` uses
+`openIPCFileAsync` with positional reads from the same open file handle.
+Both timers include opening the IPC reader and decoding the selected batch.
+The benchmark compares every selected value before timing and reports bytes
+requested, logical read calls, median and p95. Local timings include filesystem
+caching. Remote storage latency and per-request charges can change the tradeoff.
+
 ## Reading two of 24 columns
 
 Run `RUNS=21 npm run bench:projection` with Node.js alone to compare

@@ -107,7 +107,7 @@ file bytes. Each call decodes the requested batch. `tableFromIPC` reads all batc
 
 ## Read selected columns
 
-Pass `columns` to `tableFromIPC`, `openIPCFile`, `readIPCStream`, or
+Pass `columns` to `tableFromIPC`, `openIPCFile`, `openIPCFileAsync`, `readIPCStream`, or
 `createIPCMessageReader` to decode just the top-level fields you need.
 The output follows the requested order and keeps field, schema, batch, and
 file metadata. Use unique field names from the source schema. Each selected
@@ -129,6 +129,39 @@ ranges across the batch. Use the default full read to validate every column.
 The encoded body limit applies to the entire message. The decoded byte limit
 applies to the buffers read in each record or dictionary batch. Streaming
 still transfers the entire encoded message.
+
+## Read an IPC file by byte range
+
+Use `openIPCFileAsync` to load a few columns from a large file on disk or in
+object storage. The source supplies its byte size and a `readAt(offset, length)`
+method. This example uses a Blob so you can run it without a storage service.
+
+```ts
+import { openIPCFileAsync, tableFromArrays, tableToIPC } from 'arrow-typescript';
+
+const first = tableFromArrays({ id: Int32Array.of(1), notes: ['A'] });
+const second = tableFromArrays({ id: Int32Array.of(2), notes: ['B'] });
+const blob = new Blob([Uint8Array.from(tableToIPC(first.concat(second), 'file'))]);
+const file = await openIPCFileAsync({
+  size: blob.size,
+  async readAt(offset, length) {
+    return new Uint8Array(await blob.slice(offset, offset + length).arrayBuffer());
+  },
+}, { columns: ['id'] });
+console.log((await file.readBatch(1)).get(0)); // { id: 2 }
+```
+
+Opening reads the magic bytes, trailer, footer, dictionary headers and any
+selected dictionaries. `readBatch(i)` reads that batch's header and selected
+buffers, combining adjacent ranges. `columns: []` reads row counts without
+fetching payloads. A full scan of a small file can be faster with one read
+and `openIPCFile` because each remote range adds latency.
+
+Return exactly `length` bytes as a Uint8Array or a promise for one. For HTTP
+the inclusive end offset is `offset + length - 1`. Pin all requests to one
+file version and keep returned bytes immutable. The reader may issue concurrent
+requests and retain views of the returned bytes. You own the source and can
+close it after all reads finish.
 
 ## Stream record batches
 

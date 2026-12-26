@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   createIPCMessageReader, createIPCMessageWriter, dictionaryFromArray, DictionaryVector,
-  field, fixedSizeList, inspectIPCBatches, largeList, list, mapType, openIPCFile, readIPCStream,
+  field, fixedSizeList, inspectIPCBatches, largeList, list, mapType, openIPCFile, openIPCFileAsync, readIPCStream,
   RecordBatch, schema, struct, Table, tableFromArrays, tableFromIPC, tableToIPC, union, vectorFromArray,
 } from 'arrow-typescript';
 import { decodeMessage } from '../dist/ipc-metadata.js';
@@ -54,6 +54,12 @@ for (const format of ['stream', 'file']) {
           assert.deepEqual(file.schema, expected.schema);
           assert.deepEqual(file.fileMetadata, input.fileMetadata);
           for (const i of [1, 0, 1]) compare(file.readBatch(i), expected.batches[i]);
+          const ranged = await openIPCFileAsync({
+            size: bytes.length, readAt: async (offset, length) => bytes.slice(offset, offset + length),
+          }, options);
+          assert.deepEqual(ranged.schema, expected.schema);
+          assert.deepEqual(ranged.fileMetadata, input.fileMetadata);
+          await Promise.all([1, 0, 1].map(async i => compare(await ranged.readBatch(i), expected.batches[i])));
         } else {
           function* fragments() {
             for (let i = 0; i < bytes.length; i += 67) yield bytes.subarray(i, i + 67);
