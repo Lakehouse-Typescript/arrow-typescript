@@ -29,6 +29,12 @@ function checksum(bytes: Uint8Array) {
 const magic = 0x184d2204;
 const blockSize = 65536;
 
+// Most literal runs are short. Avoid allocating a subarray for every match.
+function copyLiterals(input: Uint8Array, start: number, output: Uint8Array, pos: number, count: number) {
+  if (count >= 16) output.set(input.subarray(start, start + count), pos);
+  else for (let i = 0; i < count; i++) output[pos + i] = input[start + i]!;
+}
+
 function decodeBlock(bytes: Uint8Array, output: Uint8Array, pos: number, minimum: number, limit: number) {
   let index = 0;
   function length(n: number) {
@@ -46,7 +52,7 @@ function decodeBlock(bytes: Uint8Array, output: Uint8Array, pos: number, minimum
     const token = bytes[index++]!;
     const literals = length(token >>> 4);
     check(index + literals <= bytes.length && pos + literals <= limit, 'LZ4 literal bounds');
-    output.set(bytes.subarray(index, index + literals), pos);
+    copyLiterals(bytes, index, output, pos, literals);
     index += literals;
     pos += literals;
     if (index === bytes.length) return pos;
@@ -55,7 +61,22 @@ function decodeBlock(bytes: Uint8Array, output: Uint8Array, pos: number, minimum
     index += 2;
     const count = 4 + length(token & 15);
     check(distance > 0 && pos - distance >= minimum && pos + count <= limit, 'LZ4 match bounds');
-    for (let i = 0; i < count; i++, pos++) output[pos] = output[pos - distance]!;
+    const source = pos - distance;
+    if (count < 64) {
+      for (let i = 0; i < count; i++) output[pos + i] = output[source + i]!;
+    } else if (distance === 1) {
+      output.fill(output[source]!, pos, pos + count);
+    } else {
+      // An overlapping match repeats its prefix. Each copy doubles the
+      // available prefix without reading bytes we haven't produced yet.
+      let copied = 0;
+      while (copied < count) {
+        const n = Math.min(distance + copied, count - copied);
+        output.copyWithin(pos + copied, source, source + n);
+        copied += n;
+      }
+    }
+    pos += count;
   }
   throw new RangeError('Incomplete LZ4 block');
 }
@@ -122,7 +143,7 @@ function encodeBlock(bytes: Uint8Array, positions: Int32Array, output: Uint8Arra
     const count = pos - start;
     output[cursor++] = (Math.min(15, count) << 4) | Math.min(15, match);
     extra(count);
-    output.set(bytes.subarray(start, pos), cursor);
+    copyLiterals(bytes, start, output, cursor, count);
     cursor += count;
   }
   // A conforming block leaves at least five literals after the last match.
@@ -136,6 +157,8 @@ function encodeBlock(bytes: Uint8Array, positions: Int32Array, output: Uint8Arra
       continue;
     }
     let length = 4;
+    while (pos + length + 4 <= bytes.length - 5 &&
+      data.getUint32(previous + length, true) === data.getUint32(pos + length, true)) length += 4;
     while (pos + length < bytes.length - 5 && bytes[previous + length] === bytes[pos + length]) ++length;
     literals(length - 4);
     const distance = pos - previous;

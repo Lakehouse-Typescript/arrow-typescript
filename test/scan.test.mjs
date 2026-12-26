@@ -82,3 +82,23 @@ test('null-free subranges keep numeric offsets and edge values on unaligned buff
   assert.deepEqual(dense.toArray(), expected);
   assert.deepEqual(dense.compact().toArray(), expected);
 });
+
+test('short utf8 strings preserve code point boundaries and reject invalid bytes in every lane', () => {
+  const samples = ['\0', '\x7f', '\u0080', '\u07ff', '\u0800', '\ud7ff', '\ud800', '\udfff',
+    '\ue000', '\ufeff', '\uffff', '\u{10000}', '\u{10ffff}'];
+  const values = [7, 8, 9, 15, 16, 17, 63, 64, 65].flatMap(length =>
+    samples.map(s => 'x'.repeat(length - s.length) + s));
+  for (const type of ['utf8', 'largeUtf8']) {
+    const vector = vectorFromArray(values, type);
+    assert.deepEqual(vector.buffers[2], new Uint8Array(Buffer.concat(values.map(s => Buffer.from(s)))));
+    assert.deepEqual(vector.toArray(), values.map(s => Buffer.from(s).toString()));
+  }
+  for (const length of [7, 12, 15, 16]) {
+    for (let i = 0; i < length; i++) {
+      const data = new Uint8Array(length).fill(65);
+      data[i] = 0xff;
+      const vector = vectorFromUtf8({ data, valueOffsets: Int32Array.of(0, length) });
+      assert.throws(() => vector.get(0), TypeError);
+    }
+  }
+});

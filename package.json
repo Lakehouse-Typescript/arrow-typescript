@@ -34,6 +34,7 @@
     "test:arrow-js": "npm run build && node --test test/arrow-js.mjs",
     "types:check": "node scripts/types.mjs",
     "types:update": "node scripts/types.mjs --write",
+    "bench:lz4": "npm run build && node benchmarks/lz4.mjs",
     "bench:projection": "npm run build && node benchmarks/projection.mjs",
     "bench:columns": "npm run build && node benchmarks/columns.mjs",
     "bench:iceberg": "npm run build && node benchmarks/iceberg.mjs",

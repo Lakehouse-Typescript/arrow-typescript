@@ -1,7 +1,7 @@
 # Benchmarks
 
 The [60 weighted workflows](WORKFLOWS.md) describe the broader performance
-priorities. These three local suites cover 20 of them. Reference packages live
+priorities. The local suites cover a subset of these workloads. Reference packages live
 outside this project. The default build and tests use Node.js alone.
 
 ## Run locally
@@ -33,6 +33,29 @@ reports median and p95 milliseconds per operation as JSON lines. The default
 is 11 measured rounds. Short operations repeat within a round. Each sample
 checks a result against the other implementations. Full input comparisons
 and verification of serialized data run outside the timer.
+
+## LZ4 streams and short strings
+
+Run the LZ4 suite with Node.js alone. To compare with the last build before
+the literal copy and UTF-8 changes, use the following commands from the project root.
+
+```sh
+base=$(mktemp -d)
+git archive 88e90ce | tar -x -C "$base"
+(cd "$base" && npm run build)
+export ARROW_BASELINE="$base/dist/index.js"
+RUNS=21 npm run bench:lz4
+```
+
+Each case uses a single batch of 100,000 rows. The inputs cover nullable
+labels, a mixed table, sequential Int64 timestamps, a constant Int32 and
+pseudo-random Uint32 values. Random data exercises the uncompressed fallback.
+The suite checks every decoded value and requires identical stream bytes
+between builds. Reads time opening the stream and decoding its buffers.
+Writes start with a built table. Neither timer includes JS row conversion.
+
+For short string builds and full scans, use the same baseline with
+`RUNS=21 npm run bench:columns` and set `ARROW_JS` as described above.
 
 ## Full scans with specialized vector readers
 

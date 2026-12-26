@@ -70,3 +70,27 @@ test('LZ4 rejects inconsistent lengths, bad descriptors and truncated blocks', (
   assert.throws(() => decodeLZ4(frame, 1200), /checksum/);
   assert.throws(() => tableToIPC(table, 'stream', { compression: 'x' }), /compression/);
 });
+
+test('LZ4 decodes exact literal and overlapping match lengths around copy thresholds', () => {
+  // Construct sequences independently of the encoder's choice of matches.
+  for (const distance of [1, 2, 3, 15, 16, 17, 63, 64, 65, 127]) {
+    for (const count of [63, 64, 65, 127, 128, 129, 1023]) {
+      const prefix = Array.from({ length: distance }, (_, i) => i + 1);
+      const block = [(Math.min(distance, 15) << 4) | 15];
+      if (distance >= 15) block.push(distance - 15);
+      block.push(...prefix, distance, 0);
+      let extra = count - 19;
+      while (extra >= 255) {
+        block.push(255);
+        extra -= 255;
+      }
+      const tail = [7, 6, 5, 4, 3];
+      block.push(extra, 0x50, ...tail);
+      const frame = Uint8Array.of(4, 34, 77, 24, 0x60, 0x40, 0x82, block.length, 0, 0, 0, ...block, 0, 0, 0, 0);
+      const match = Array.from({ length: count }, (_, i) => prefix[i % distance]);
+      const expected = Uint8Array.of(...prefix, ...match, ...tail);
+      assert.deepEqual(decodeLZ4(frame, expected.length), expected);
+      assert.throws(() => decodeLZ4(frame, distance + count - 1), /match bounds/);
+    }
+  }
+});

@@ -4,9 +4,24 @@ const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 // Short ASCII values are common in identifier and status columns. Multibyte
 // sequences always go through the validating decoder, including an initial BOM.
 export function decodeUtf8(data: Uint8Array, start: number, end: number) {
-  if (end - start <= 16) {
+  if (start === end) return '';
+  if (end - start <= 16 && data[start]! < 128) {
     let text = '';
-    for (let i = start; i < end; i++) {
+    let i = start;
+    // Check all eight high bits before constructing an ASCII string.
+    for (; i + 8 <= end; i += 8) {
+      const a = data[i]!, b = data[i + 1]!, c = data[i + 2]!, d = data[i + 3]!;
+      const e = data[i + 4]!, f = data[i + 5]!, g = data[i + 6]!, h = data[i + 7]!;
+      if ((a | b | c | d | e | f | g | h) >= 128) return decoder.decode(data.subarray(start, end));
+      text += String.fromCharCode(a, b, c, d, e, f, g, h);
+    }
+    if (i + 4 <= end) {
+      const a = data[i]!, b = data[i + 1]!, c = data[i + 2]!, d = data[i + 3]!;
+      if ((a | b | c | d) >= 128) return decoder.decode(data.subarray(start, end));
+      text += String.fromCharCode(a, b, c, d);
+      i += 4;
+    }
+    for (; i < end; i++) {
       const c = data[i]!;
       if (c >= 128) return decoder.decode(data.subarray(start, end));
       text += String.fromCharCode(c);
@@ -47,7 +62,11 @@ export class Utf8Cache {
 
 function byteLength(text: string) {
   let length = text.length;
-  for (let i = 0; i < text.length; ++i) {
+  // An ASCII prefix already has the correct byte count.
+  let i = 0;
+  while (i + 4 <= text.length && (text.charCodeAt(i) | text.charCodeAt(i + 1) |
+    text.charCodeAt(i + 2) | text.charCodeAt(i + 3)) < 128) i += 4;
+  for (; i < text.length; ++i) {
     const c = text.charCodeAt(i);
     if (c < 128) continue;
     if (c < 2048) length++;
@@ -58,6 +77,28 @@ function byteLength(text: string) {
     }
   }
   return length;
+}
+
+// Avoid creating a destination view and invoking encodeInto for each short label.
+function writeUtf8(text: string, data: Uint8Array, pos: number) {
+  for (let i = 0; i < text.length; i++) {
+    const c = text.codePointAt(i)!;
+    if (c < 128) data[pos++] = c;
+    else if (c < 2048) {
+      data[pos++] = 0xc0 | (c >>> 6);
+      data[pos++] = 0x80 | (c & 63);
+    } else {
+      // codePointAt combines valid pairs. Replace any unpaired surrogate as TextEncoder does.
+      const code = c >= 0xd800 && c <= 0xdfff ? 0xfffd : c;
+      if (code > 0xffff) {
+        i++;
+        data[pos++] = 0xf0 | (code >>> 18);
+        data[pos++] = 0x80 | ((code >>> 12) & 63);
+      } else data[pos++] = 0xe0 | (code >>> 12);
+      data[pos++] = 0x80 | ((code >>> 6) & 63);
+      data[pos++] = 0x80 | (code & 63);
+    }
+  }
 }
 
 // Two passes let us allocate the payload exactly once. Each string keeps its
@@ -84,7 +125,8 @@ export function packBytes(values: ArrayLike<unknown>, utf8: boolean, large: bool
       const end = Number(offsets[i + 1]);
       if (end - start === value.length && value.length <= 64) {
         for (let j = 0; j < value.length; ++j) data[start + j] = value.charCodeAt(j);
-      } else encoder.encodeInto(value, data.subarray(start, end));
+      } else if (value.length <= 64) writeUtf8(value, data, start);
+      else encoder.encodeInto(value, data.subarray(start, end));
     } else data.set(value as Uint8Array, start);
   }
   return { offsets, data };
