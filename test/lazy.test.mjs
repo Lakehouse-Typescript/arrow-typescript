@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   ChunkedVector, DictionaryVector, Table, Vector, dictionaryFromArray, field, recordBatchFromArrays,
-  schema, tableFromArrays, tableFromIPC, tableToIPC, vectorFromArray, vectorFromUtf8,
+  list, mapType, schema, struct, tableFromArrays, tableFromIPC, tableToIPC, union, vectorFromArray, vectorFromUtf8,
 } from 'arrow-typescript';
 
 test('IPC dictionaries keep indices and decode each accessed string once', () => {
@@ -43,6 +43,46 @@ test('dictionary indices respect null entries, duplicate values, wide codes and 
   assert.throws(() => new DictionaryVector(vectorFromArray([2n ** 60n]), lookup), /bounds/);
   assert.deepEqual(dictionaryFromArray([null, null]).toArray(), [null, null]);
   assert.deepEqual(dictionaryFromArray(['', null, '猫', '']).dictionary.toArray(), ['', '猫']);
+});
+
+test('dictionary lookups compare binary contents across slices and IPC', () => {
+  const bytes = Uint8Array.from({ length: 15 }, (_, i) => i).subarray(1, 14);
+  const other = bytes.slice();
+  other[12]++;
+  const indices = vectorFromArray([1, 0, null, 2, 1, 3, 0], 'int16');
+  for (const type of ['binary', 'largeBinary', 'binaryView', { kind: 'fixedSizeBinary', byteWidth: 13 }]) {
+    const values = vectorFromArray([bytes, other, bytes.slice(), null], type);
+    const column = new DictionaryVector(indices, values);
+    const restored = tableFromIPC(tableToIPC(tableFromArrays({ column }))).getChild('column');
+    for (const v of [column.slice(1), restored.slice(1)]) {
+      assert.deepEqual([...v.indicesOf(v.get(0))], [0, 2, 5]);
+      assert.deepEqual([...v.indicesOf(bytes)], [0, 2, 5]);
+      assert.deepEqual([...v.indicesOf(other)], [3]);
+      assert.deepEqual([...v.indicesOf(bytes.subarray(1))], []);
+      assert.deepEqual([...v.indicesOf(null)], [1, 4]);
+    }
+  }
+});
+
+test('dictionary lookups compare nested values by field name and entry order', () => {
+  const type = struct([field('items', mapType('utf8', list('float64'))), field('id', 'int64')]);
+  const items = [['x', [NaN, null]], ['x', [0]]];
+  const values = vectorFromArray([{ items, id: 1n }, { items: items.toReversed(), id: 1n }, { items, id: 2n }], type);
+  const v = new DictionaryVector(vectorFromArray([1, 0, 2, 0], 'int8'), values);
+  assert.deepEqual([...v.indicesOf({ id: 1n, items })], [1, 3]);
+  assert.deepEqual([...v.indicesOf(v.get(0))], [0]);
+  assert.deepEqual([...v.indicesOf({ items })], []);
+  assert.deepEqual([...v.indicesOf({ items, key: 1n })], []);
+});
+
+test('dictionary lookups distinguish union value shapes and match NaN', () => {
+  const type = union('denseUnion', [field('bytes', 'binaryView'), field('list', list('uint8')),
+    field('row', struct([])), field('number', 'float64')]);
+  const values = vectorFromArray([new Uint8Array(), [], {}, NaN, 0, -0].map((value, i) =>
+    ({ typeId: Math.min(i, 3), value })), type);
+  const v = new DictionaryVector(vectorFromArray(Int32Array.of(0, 1, 2, 3, 4, 5)), values);
+  for (let i = 0; i < 4; i++) assert.deepEqual([...v.indicesOf(v.get(i))], [i]);
+  assert.deepEqual([...v.indicesOf(0)], [4, 5]);
 });
 
 test('multi-batch columns use chunk views until contiguous storage is requested', () => {

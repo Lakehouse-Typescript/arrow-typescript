@@ -2,7 +2,7 @@ import { bit } from './bitmap.js';
 import { DeferredVector } from './deferred.js';
 import { numericArrays, type DataType, type NumericType, type TypedArray, type ValueOf } from './schema.js';
 import { containsUnion, maskedValue } from './union.js';
-import { makeVector, type Vector, vectorFromArray } from './vector.js';
+import { isRow, makeVector, type Vector, vectorFromArray } from './vector.js';
 
 export function indexData(indices: Vector): TypedArray {
   const type = indices.type;
@@ -35,6 +35,26 @@ function validateCodes(codes: TypedArray, indices: Vector, values: Vector) {
     if (nullable && !values.isValid(code) && indices.isValid(i)) nulls++;
   }
   return nulls;
+}
+
+// get() creates fresh byte views, lists, map entries and structs on each read.
+// Compare their logical contents, keeping different union value shapes distinct.
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== 'object' || a === null) return Number.isNaN(a) && Number.isNaN(b);
+  if (a instanceof Uint8Array) {
+    if (!(b instanceof Uint8Array) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!sameValue(a[i], b[i])) return false;
+    return true;
+  }
+  if (!isRow(a) || !isRow(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(k => Object.hasOwn(b, k) && sameValue(a[k], b[k]));
 }
 
 export class DictionaryVector<T extends DataType = DataType> extends DeferredVector<T> {
@@ -81,7 +101,7 @@ export class DictionaryVector<T extends DataType = DataType> extends DeferredVec
   /** Return matching row positions. Every dictionary entry is compared at most once. */
   indicesOf(value: ValueOf<T> | null): Uint32Array {
     const matches = new Uint8Array(this.dictionary.length);
-    for (let i = 0; i < matches.length; i++) matches[i] = +(this.dictionary.get(i) === value);
+    for (let i = 0; i < matches.length; i++) matches[i] = +sameValue(this.dictionary.get(i), value);
     const rows = new Uint32Array(this.length);
     let count = 0;
     for (let i = 0; i < this.length; i++) {

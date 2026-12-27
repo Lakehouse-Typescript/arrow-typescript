@@ -104,8 +104,10 @@ directly through the same `get(i)` API.
 
 `dictionaryFromArray` stores distinct strings once. A `DictionaryVector`
 resolves codes on access and caches decoded strings in small dictionaries.
-Use `.indicesOf(value)` for matching row positions, `.indices` for the code
-vector and `.dictionary` for the distinct values.
+Use `.indices` for the code vector and `.dictionary` for the dictionary values.
+`.indicesOf(value)` returns all row positions where `.get()` matches the search
+value. Binary values match byte for byte, lists and map entries match in order,
+and structs match by field name and value. `NaN` matches `NaN`.
 
 ```ts
 import { dictionaryFromArray, openIPCFile, tableFromArrays, tableToIPC } from 'arrow-typescript';
