@@ -322,6 +322,17 @@ for reproducible comparisons with Apache Arrow JS and the
 [60 weighted workflows](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/benchmarks/WORKFLOWS.md)
 for performance priorities.
 
+### Measure projected reads
+
+Use a source that records each offset and length. The range tests check which
+buffers a projection fetches, how adjacent reads combine and how many
+requests run at once across batches.
+
+```sh
+npm run build
+node --test test/range-file.test.mjs
+```
+
 Licensed under Apache-2.0.
 
 ## Buffer and transport APIs

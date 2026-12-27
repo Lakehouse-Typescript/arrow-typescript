@@ -104,7 +104,7 @@ function rangeReader(source: Source, concurrency: number, signal?: AbortSignal) 
           results[i] = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         } catch (error) {
           // Stop issuing sibling reads and drain the ones already in flight.
-          failure ??= { error };
+          failure ??= { error: signal?.aborted ? signal.reason : error };
         } finally {
           const resume = waiting.shift();
           if (resume) resume();

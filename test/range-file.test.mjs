@@ -317,3 +317,18 @@ test('readRange receives cancellation and skips queued and future reads', async 
   await assert.rejects(openIPCFileAsync(source, { signal }), same);
   assert.equal(calls, before + 1);
 });
+
+test('caller cancellation takes precedence over a transport rejection', async () => {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const reason = new Error('stop preview');
+  const source = {
+    size: 1024,
+    async readRange() {
+      controller.abort(reason);
+      throw new Error('socket closed');
+    },
+  };
+  await assert.rejects(openIPCFileAsync(source, { signal, maxConcurrentReads: 1 }),
+    error => error === reason);
+});
