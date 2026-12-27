@@ -1,3 +1,4 @@
+import { aligned } from './alignment.js';
 import { decodeUtf8, packBytes, Utf8Cache } from './utf8.js';
 import { appendBits, bit, countValid, setBit } from './bitmap.js';
 import { combineViews, isByteView, packViews, validateViews } from './byte-view.js';
@@ -224,10 +225,6 @@ export interface Layout {
   nullCount: number;
   buffers: readonly Uint8Array[];
   children: readonly Vector[];
-}
-
-function aligned(bytes: Uint8Array, width: number, count: number) {
-  return bytes.byteOffset % width ? new Uint8Array(bytes.subarray(0, count * width)) : bytes;
 }
 
 function packedBitmap(bytes: Uint8Array, length: number) {

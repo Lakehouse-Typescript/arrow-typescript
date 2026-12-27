@@ -1,3 +1,4 @@
+import { aligned } from './alignment.js';
 import { bit } from './bitmap.js';
 import { DeferredVector } from './deferred.js';
 import { numericArrays, type DataType, type NumericType, type TypedArray, type ValueOf } from './schema.js';
@@ -11,12 +12,8 @@ export function indexData(indices: Vector): TypedArray {
   }
   const Ctor: new (buffer: ArrayBufferLike, start: number, length: number) => TypedArray = numericArrays[type as NumericType];
   const width = numericArrays[type as NumericType].BYTES_PER_ELEMENT;
-  const bytes = indices.buffers[1]!;
+  const bytes = aligned(indices.buffers[1]!, width, indices.offset + indices.length);
   const start = bytes.byteOffset + indices.offset * width;
-  if (start % width) {
-    const copy = new Uint8Array(bytes.subarray(indices.offset * width, (indices.offset + indices.length) * width));
-    return new Ctor(copy.buffer, 0, indices.length);
-  }
   return new Ctor(bytes.buffer, start, indices.length);
 }
 

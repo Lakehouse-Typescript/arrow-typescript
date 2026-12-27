@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  Table, Vector, tableFromArrays, tableFromIPC, tableToIPC, timestamp, vectorFromArray,
+  dictionaryFromArray, Table, Vector, tableFromArrays, tableFromIPC, tableToIPC, timestamp, vectorFromArray,
   vectorFromBuffers, vectorFromUtf8,
 } from 'arrow-typescript';
+import { indexData } from '../dist/dictionary.js';
 
 for (const type of ['utf8', 'largeUtf8']) {
   test(type + ' scans preserve colliding labels, slices and arbitrary read order', () => {
@@ -81,6 +82,31 @@ test('null-free subranges keep numeric offsets and edge values on unaligned buff
   assert.equal(dense.nullCount, 0);
   assert.deepEqual(dense.toArray(), expected);
   assert.deepEqual(dense.compact().toArray(), expected);
+});
+
+test('unaligned IPC slices share one aligned copy per data or offset buffer', () => {
+  const text = ['first', 'a', null, '猫', 'last'];
+  const table = tableFromArrays({
+    id: Int32Array.of(1, 2, 3, 4, 5),
+    half: vectorFromArray([1, 1.5, null, -0, 5], 'float16'),
+    label: text, wide: vectorFromArray(text, 'largeUtf8'), city: dictionaryFromArray(text),
+  });
+  const file = tableToIPC(table, 'file');
+  const bytes = new Uint8Array(file.length + 1).subarray(1);
+  bytes.set(file);
+  const source = tableFromIPC(bytes);
+  const slice = source.slice(1).slice(1, -1);
+  assert.deepEqual(slice.toArray(), table.toArray().slice(2, 4));
+  const physical = v => v.indices ?? v;
+  for (const name of ['id', 'half', 'label', 'wide', 'city']) {
+    const full = physical(source.getChild(name));
+    const part = physical(slice.getChild(name));
+    assert.equal(part.buffers[1].buffer, bytes.buffer);
+    assert.equal((part.numbers ?? part.offsets).buffer, (full.numbers ?? full.offsets).buffer);
+  }
+  const codes = slice.getChild('city').indices;
+  assert.equal(indexData(codes).buffer, codes.numbers.buffer);
+  assert.deepEqual(tableFromIPC(tableToIPC(slice)).toArray(), slice.toArray());
 });
 
 test('short utf8 strings preserve code point boundaries and reject invalid bytes in every lane', () => {
