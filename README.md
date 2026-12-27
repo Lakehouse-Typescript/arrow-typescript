@@ -187,7 +187,8 @@ buffers, combining adjacent ranges. `columns: []` reads row counts without
 fetching payloads. A full scan of a small file can be faster with one read
 and `openIPCFile` because each remote range adds latency.
 
-You can also supply `{ size, readRange(offset, length, signal) }`. The same
+`openIPCFileAsync` also accepts a `Uint8Array`, an `ArrayBuffer` or a
+`RangeSource` with `{ size, readRange(offset, length, signal) }`. The same
 source shape works for Avro and Parquet. Pass `{ signal }` to
 `openIPCFileAsync` to cancel opening and subsequent batch reads. Each
 active request receives the signal and queued reads stop when it aborts.

@@ -35,6 +35,18 @@ export interface IPCReadRangeSource {
   readRange(offset: number, length: number, signal?: AbortSignal): Uint8Array | Promise<Uint8Array>;
 }
 
+export type RangeSource = IPCReadRangeSource;
+export type IPCFileInput = Uint8Array | ArrayBuffer | IPCRangeSource | IPCReadRangeSource;
+
+function asRangeSource(input: IPCFileInput): IPCRangeSource | IPCReadRangeSource {
+  if ('size' in input) return input;
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  return {
+    size: bytes.byteLength,
+    readRange: (offset, length) => bytes.subarray(offset, offset + length),
+  };
+}
+
 export interface IPCFileReadOptions extends IPCReadOptions {
   /** Cancels opening and subsequent reads from this file. */
   signal?: AbortSignal;
@@ -47,12 +59,12 @@ export interface AsyncIPCFile extends Omit<IPCFile, 'readBatch'> {
 }
 
 /** Open an IPC file by range, fetching only selected column buffers when projected. */
-export async function openIPCFileAsync(source: IPCRangeSource | IPCReadRangeSource, options: IPCFileReadOptions = {}): Promise<AsyncIPCFile> {
+export async function openIPCFileAsync(input: IPCFileInput, options: IPCFileReadOptions = {}): Promise<AsyncIPCFile> {
   const { signal, maxConcurrentReads } = options;
   signal?.throwIfAborted();
   const limits = readLimits(options);
   const { info, dictionaries, records, block, footer } =
-    await rangeFileBlocks(source, limits, maxConcurrentReads, signal);
+    await rangeFileBlocks(asRangeSource(input), limits, maxConcurrentReads, signal);
   const reader = new BatchReader(info, limits.maxDecodedBytes, limits.columns);
   for (let i = 0; i < dictionaries.length; ++i) {
     const { message, body } = await block(2, i, reader);

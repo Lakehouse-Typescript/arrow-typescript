@@ -332,3 +332,17 @@ test('caller cancellation takes precedence over a transport rejection', async ()
   await assert.rejects(openIPCFileAsync(source, { signal, maxConcurrentReads: 1 }),
     error => error === reason);
 });
+
+test('async files accept byte views and ArrayBuffers with projection and cancellation', async () => {
+  const bytes = tableToIPC(tableFromArrays({ id: Int32Array.of(42), label: ['paid'] }), 'file');
+  const padded = new Uint8Array(bytes.length + 4);
+  padded.set(bytes, 2);
+  for (const input of [padded.subarray(2, -2), padded.buffer.slice(2, -2)]) {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const file = await openIPCFileAsync(input, { signal, columns: ['id'] });
+    assert.deepEqual((await file.readBatch(0)).toArray(), [{ id: 42 }]);
+    controller.abort();
+    await assert.rejects(file.readBatch(0), error => error === signal.reason);
+  }
+});

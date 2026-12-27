@@ -10,6 +10,7 @@ export {
 } from './table.js';
 export {
   openIPCFile, openIPCFileAsync, readIPCStream, tableFromIPC,
+  type IPCFileInput, type RangeSource,
   type IPCFile, type AsyncIPCFile, type IPCRangeSource, type IPCReadRangeSource, type IPCFileReadOptions,
 } from './ipc-read.js';
 export { tableToIPC, writeIPCStream } from './ipc-write.js';
