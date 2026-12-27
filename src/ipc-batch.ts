@@ -95,9 +95,14 @@ export class BatchReader {
     return plan.ranges;
   }
 
-  dictionary(message: Message, body: BatchBody) {
+  dictionary(message: Message, body: BatchBody, format: 'file' | 'stream') {
     const delta = message.header.byte(2);
     const { id, entry, source, skippedBases } = this.dictionaryInfo(message.header);
+    // File batches can be read in any order and share one dictionary per ID.
+    // Replacing its base would change the meaning of earlier record batches.
+    if (format === 'file' && !delta) {
+      check(!(skippedBases ?? this.values).has(id), 'dictionary replacement in IPC file');
+    }
     if (skippedBases) {
       check(!delta || skippedBases.has(id), 'dictionary delta without base');
       this.decode(message, body, source, discard);

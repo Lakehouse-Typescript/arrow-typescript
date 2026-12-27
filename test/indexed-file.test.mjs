@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { openIPCFile, dictionaryFromArray, Table, tableFromArrays, tableFromIPC, tableToIPC } from 'arrow-typescript';
+import {
+  dictionaryFromArray, openIPCFile, openIPCFileAsync, readIPCStream, Table, tableFromArrays, tableFromIPC, tableToIPC,
+} from 'arrow-typescript';
+import { fileBlocks } from '../dist/ipc-file.js';
+import { readLimits } from '../dist/ipc-options.js';
 
 test('indexed files resolve deltas before out-of-order reads and honor byte offsets', () => {
   const data = city => tableFromArrays({ city: dictionaryFromArray(city) });
@@ -17,6 +21,32 @@ test('indexed files resolve deltas before out-of-order reads and honor byte offs
     for (const i of [-1, 3, NaN, 0.5]) assert.throws(() => reader.readBatch(i), /index/);
   }
   assert.throws(() => openIPCFile(tableToIPC(input)), /magic/);
+});
+
+test('dictionary replacement is valid in streams but rejected even for skipped file columns', async () => {
+  const city = name => tableFromArrays({ city: dictionaryFromArray([name]) });
+  const input = city('Berlin').concat(city('Hanoi'));
+  const bytes = tableToIPC(input, 'file');
+  const { block } = fileBlocks(bytes, readLimits({}));
+  // Turn the second dictionary delta into a replacement. Both batches now
+  // use code zero, which means Berlin in the first and Hanoi in the second.
+  const { header } = block(2, 1).message;
+  assert.equal(header.byte(2), 1);
+  header.data.setUint8(header.slot(2, 1), 0);
+  block(3, 1).body.fill(0);
+
+  const footerSize = new DataView(bytes.buffer).getInt32(bytes.length - 10, true);
+  const stream = bytes.subarray(8, bytes.length - 10 - footerSize);
+  assert.deepEqual(tableFromIPC(stream).toArray(), input.toArray());
+  const batches = await Array.fromAsync(readIPCStream([stream]));
+  assert.deepEqual(batches.map(b => b.get(0)), input.toArray());
+
+  const source = { size: bytes.length, readAt: (offset, length) => bytes.subarray(offset, offset + length) };
+  for (const columns of [undefined, ['city'], []]) {
+    assert.throws(() => tableFromIPC(bytes, { columns }), /dictionary replacement/);
+    assert.throws(() => openIPCFile(bytes, { columns }), /dictionary replacement/);
+    await assert.rejects(openIPCFileAsync(source, { columns }), /dictionary replacement/);
+  }
 });
 
 test('a selective read skips unrelated record headers and bodies', () => {

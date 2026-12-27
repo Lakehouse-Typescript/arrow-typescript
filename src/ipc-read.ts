@@ -45,7 +45,7 @@ export async function openIPCFileAsync(source: IPCRangeSource, options: IPCFileR
   const reader = new BatchReader(info, limits.maxDecodedBytes, limits.columns);
   for (let i = 0; i < dictionaries.length; ++i) {
     const { message, body } = await block(2, i, reader);
-    reader.dictionary(message, body);
+    reader.dictionary(message, body, 'file');
   }
   return {
     schema: reader.schema,
@@ -63,7 +63,7 @@ function readFile(bytes: Uint8Array, limits: ReadSettings): IPCFile {
   const reader = new BatchReader(info, limits.maxDecodedBytes, limits.columns);
   for (let i = 0; i < dictionaries.length; ++i) {
     const { message, body } = block(2, i);
-    reader.dictionary(message, body);
+    reader.dictionary(message, body, 'file');
   }
   return {
     schema: reader.schema,
@@ -88,7 +88,7 @@ class StreamReader {
       this.reader = new BatchReader(decodeSchema(message.header), this.limits.maxDecodedBytes, this.limits.columns);
     } else {
       check(this.reader, 'expected schema before data');
-      if (message.kind === 2) this.reader.dictionary(message, body);
+      if (message.kind === 2) this.reader.dictionary(message, body, 'stream');
       else return this.reader.batch(message, body);
     }
   }
