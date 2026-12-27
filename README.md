@@ -38,6 +38,11 @@ console.log(restored.slice(1).toArray());
 // [{ id: 2n, city: null }, { id: 3n, city: '東京' }]
 ```
 
+To read a single cell, use `restored.getChild('city')?.get(2)`. It returns
+`東京` directly from the column. To measure projection in a checkout, run
+`npm run bench:projection`. The benchmark selects two of 24 columns from
+four batches and checks the result for each compression setting.
+
 ## Build and access columns
 
 `vectorFromArray(values, type?)` creates an Arrow vector. Typed numeric arrays
