@@ -13,7 +13,9 @@ npm install arrow-typescript
 ```
 
 Save the example as `events.mjs` and run `node events.mjs`. It writes an
-Arrow IPC file in memory and reads back two columns.
+Arrow IPC file in memory and asks the reader for just `id` and `city`. This
+skips decoding `active`. Calling `slice(1)` keeps the last two rows, including
+the null city and the UTF-8 text.
 
 ```ts
 import { field, schema, tableFromArrays, tableFromIPC, tableToIPC } from 'arrow-typescript';
@@ -31,8 +33,8 @@ const table = tableFromArrays({
 }, events);
 
 const bytes = tableToIPC(table, 'file');
-const restored = tableFromIPC(bytes);
-console.log(restored.select(['id', 'city']).slice(1).toArray());
+const restored = tableFromIPC(bytes, { columns: ['id', 'city'] });
+console.log(restored.slice(1).toArray());
 // [{ id: 2n, city: null }, { id: 3n, city: '東京' }]
 ```
 
