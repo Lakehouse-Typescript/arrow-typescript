@@ -333,6 +333,25 @@ test('caller cancellation takes precedence over a transport rejection', async ()
     error => error === reason);
 });
 
+test('cancellation during a sibling read takes precedence after all reads drain', async () => {
+  const controller = new AbortController();
+  const reason = new Error('stop preview');
+  let completed = false;
+  const source = {
+    size: 1024,
+    async readRange(offset, length) {
+      if (offset === 0) throw new Error('socket closed');
+      await new Promise(resolve => setImmediate(resolve));
+      controller.abort(reason);
+      completed = true;
+      return new Uint8Array(length);
+    },
+  };
+  await assert.rejects(openIPCFileAsync(source, { signal: controller.signal }),
+    error => error === reason);
+  assert.equal(completed, true);
+});
+
 test('async files accept byte views and ArrayBuffers with projection and cancellation', async () => {
   const bytes = tableToIPC(tableFromArrays({ id: Int32Array.of(42), label: ['paid'] }), 'file');
   const padded = new Uint8Array(bytes.length + 4);

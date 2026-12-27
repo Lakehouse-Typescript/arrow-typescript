@@ -2,7 +2,7 @@
 
 Build typed columns, query record batches, and exchange Apache Arrow IPC files and streams in TypeScript and JavaScript. The ES modules target Node.js 22.15+. A TypeScript encoder and reader handle Arrow’s FlatBuffers metadata. The runtime, build, and default tests use **zero npm dependencies**.
 
-[Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/FEATURES.md) · [Columns](#build-and-access-columns) · [IPC streaming](#stream-record-batches) · [Development](#development)
+[Quick start](#quick-start) · [Range reads](#read-an-ipc-file-by-byte-range) · [Features](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/FEATURES.md) · [Columns](#build-and-access-columns) · [IPC streaming](#stream-record-batches) · [Development](#development)
 
 ## Quick start
 
@@ -99,7 +99,7 @@ For existing view buffers, pass the descriptors as `data` and the ordered
 payload buffers as `dataBuffers` to `vectorFromBuffers`. Slicing shares
 storage. Serialization keeps only referenced ranges. Raw IPC layouts expose
 `variadicBufferCounts` in schema traversal order, including a zero for each
-view column with no external buffers.
+view column stored entirely inline.
 
 ## Work with repeated strings
 
@@ -163,8 +163,8 @@ still transfers the entire encoded message.
 ## Read an IPC file by byte range
 
 Use `openIPCFileAsync` to load a few columns from a large file on disk or in
-object storage. The source supplies its byte size and a `readAt(offset, length)`
-method. This example uses a Blob so you can run it without a storage service.
+object storage. The source supplies its byte size and a `readRange` method.
+This example uses a local `Blob` so it runs entirely in memory.
 
 ```ts
 import { openIPCFileAsync, tableFromArrays, tableToIPC } from 'arrow-typescript';
@@ -174,7 +174,7 @@ const second = tableFromArrays({ id: Int32Array.of(2), notes: ['B'] });
 const blob = new Blob([Uint8Array.from(tableToIPC(first.concat(second), 'file'))]);
 const file = await openIPCFileAsync({
   size: blob.size,
-  async readAt(offset, length) {
+  async readRange(offset, length) {
     return new Uint8Array(await blob.slice(offset, offset + length).arrayBuffer());
   },
 }, { columns: ['id'] });
@@ -183,23 +183,23 @@ console.log((await file.readBatch(1)).get(0)); // { id: 2 }
 
 Opening reads the magic bytes, trailer, footer, dictionary headers and any
 selected dictionaries. `readBatch(i)` reads that batch's header and selected
-buffers, combining adjacent ranges. `columns: []` reads row counts without
-fetching payloads. A full scan of a small file can be faster with one read
+buffers, combining adjacent ranges. `columns: []` reads row counts from
+batch headers alone. A full scan of a small file can be faster with one read
 and `openIPCFile` because each remote range adds latency.
 
-`openIPCFileAsync` also accepts a `Uint8Array`, an `ArrayBuffer` or a
-`RangeSource` with `{ size, readRange(offset, length, signal) }`. The same
-source shape works for Avro and Parquet. Pass `{ signal }` to
+This `RangeSource` also works with Avro and Parquet files. Arrow accepts
+`readAt(offset, length, signal?)` as well as `readRange`, and you can pass a
+`Uint8Array` or `ArrayBuffer` directly. Pass `{ signal }` to
 `openIPCFileAsync` to cancel opening and subsequent batch reads. Each
 active request receives the signal and queued reads stop when it aborts.
 
-By default, up to four `readAt` calls can run at once. The limit is shared
+By default, up to four range requests can run at once. The limit is shared
 across all `readBatch` calls on the same open file. Separated column ranges
 can overlap in time while the output keeps the requested column order.
 Use `{ columns: ['id'], maxConcurrentReads: 1 }` for a serial source.
-`maxConcurrentReads` must be a positive safe integer. When a read fails,
-the reader stops scheduling ranges for that batch and waits for its active
-reads before rejecting. Other batches can continue.
+Set `maxConcurrentReads` to a positive safe integer. On a storage error,
+the reader drains active requests for that batch while other batches continue.
+If you cancel during that wait, the reader returns your signal’s abort reason.
 
 Return exactly `length` bytes as a Uint8Array or a promise for one. For HTTP
 the inclusive end offset is `offset + length - 1`. Pin all requests to one

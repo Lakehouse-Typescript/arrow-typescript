@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  decimal, field, fixedSizeList, list, mapType, recordBatchFromArrays, schema, struct, Table, tableFromArrays,
+  decimal, field, fixedSizeList, list, mapType, RecordBatch, recordBatchFromArrays, schema, struct, Table, tableFromArrays,
   tableFromRows, timestamp, vectorFromArray,
 } from 'arrow-typescript';
 
@@ -90,6 +90,24 @@ test('table indexing, projection, slicing and concatenation across empty and non
   assert.throws(() => t.select(['bad']), /Unknown/);
   assert.throws(() => t.concat(tableFromArrays({ a: [2] })), /mismatch/);
   assert.deepEqual(t.slice(0, 2).concat(t.slice(2)).toArray(), t.toArray());
+});
+
+test('late slices skip empty batches and projections retain metadata and column views', () => {
+  const batch = recordBatchFromArrays({ id: new BigInt64Array([1n, 2n]), label: ['A', 'B'] });
+  const tagged = new RecordBatch(batch.schema, batch.columns, 2, { tag: 'last' });
+  const empty = batch.slice(0, 0);
+  const table = new Table(batch.schema, [...Array(512).fill(batch), empty, empty, tagged, empty], { file: 'events' });
+  const tail = table.slice(-2);
+  assert.deepEqual(tail.batches, [tagged]);
+  assert.equal(tail.batches[0], tagged);
+  assert.deepEqual(table.slice(-3).toArray(), [{ id: 2n, label: 'B' }, ...tagged.toArray()]);
+  const projected = table.slice(-3).select(['label', 'id']);
+  assert.equal(projected.batches[1].columns[0], tagged.columns[1]);
+  assert.equal(projected.batches[1].schema, projected.schema);
+  assert.deepEqual(projected.batches[1].metadata, { tag: 'last' });
+  assert.deepEqual(projected.fileMetadata, { file: 'events' });
+  assert.deepEqual(projected.get(1), { label: 'A', id: 1n });
+  assert.equal(table.slice(-1).select([]).numRows, 1);
 });
 
 test('compacting sliced columns rebases child offsets and reuses fixed-width bytes', () => {

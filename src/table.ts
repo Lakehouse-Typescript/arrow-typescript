@@ -21,6 +21,22 @@ function selectSchema(s: Schema, positions: readonly number[]) {
   return schema(positions.map(i => s.fields[i]!), s.metadata);
 }
 
+function project(batch: RecordBatch, selected: Schema, positions: readonly number[]) {
+  return new RecordBatch(selected, positions.map(i => batch.columns[i]!), batch.numRows, batch.metadata);
+}
+
+// Empty batches can have equal end offsets. The first strictly greater end
+// locates the batch containing the requested row.
+function batchAt(ends: readonly number[], index: number) {
+  let lo = 0, hi = ends.length;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (index < ends[mid]!) hi = mid;
+    else lo = mid + 1;
+  }
+  return lo;
+}
+
 export class RecordBatch implements Iterable<Row> {
   readonly numCols: number;
   readonly schema: Schema;
@@ -64,7 +80,7 @@ export class RecordBatch implements Iterable<Row> {
   }
   select(names: readonly string[]): RecordBatch {
     const positions = indices(this.schema, names);
-    return new RecordBatch(selectSchema(this.schema, positions), positions.map(i => this.columns[i]!), this.numRows, this.metadata);
+    return project(this, selectSchema(this.schema, positions), positions);
   }
   slice(start = 0, end = this.numRows): RecordBatch {
     const [first, last] = sliceBounds(this.numRows, start, end);
@@ -117,13 +133,8 @@ export class Table implements Iterable<Row> {
 
   get(index: number): Row | null {
     if (!Number.isInteger(index) || index < 0 || index >= this.numRows) return null;
-    let lo = 0, hi = this.ends.length;
-    while (lo < hi) {
-      const mid = Math.floor((lo + hi) / 2);
-      if (index < this.ends[mid]!) hi = mid;
-      else lo = mid + 1;
-    }
-    return this.batches[lo]!.get(index - (this.ends[lo - 1] ?? 0));
+    const i = batchAt(this.ends, index);
+    return this.batches[i]!.get(index - (this.ends[i - 1] ?? 0));
   }
   getChild(name: string): Vector | null {
     return this.getChildAt(this.schema.fields.findIndex(f => f.name === name));
@@ -134,16 +145,20 @@ export class Table implements Iterable<Row> {
     return this.columnViews[i] ??= new ChunkedVector(this.schema.fields[i]!.type, this.batches.map(b => b.columns[i]!));
   }
   select(names: readonly string[]): Table {
-    return new Table(selectSchema(this.schema, indices(this.schema, names)), this.batches.map(b => b.select(names)), this.fileMetadata);
+    const positions = indices(this.schema, names);
+    const selected = selectSchema(this.schema, positions);
+    return new Table(selected, this.batches.map(b => project(b, selected, positions)), this.fileMetadata);
   }
   slice(start = 0, end = this.numRows): Table {
     const [first, last] = sliceBounds(this.numRows, start, end);
     const batches: RecordBatch[] = [];
     if (first === last) return new Table(this.schema, batches, this.fileMetadata);
-    for (let i = 0; i < this.batches.length; i++) {
+    for (let i = batchAt(this.ends, first); i < this.batches.length; i++) {
       const base = this.ends[i - 1] ?? 0;
       if (base >= last) break;
-      if (this.batches[i]!.numRows && this.ends[i]! > first) batches.push(this.batches[i]!.slice(Math.max(0, first - base), last - base));
+      const batch = this.batches[i]!;
+      if (!batch.numRows) continue;
+      batches.push(first <= base && last >= this.ends[i]! ? batch : batch.slice(Math.max(0, first - base), last - base));
     }
     return new Table(this.schema, batches, this.fileMetadata);
   }
