@@ -1,7 +1,7 @@
 import { readLimits, type IPCReadLimits, type IPCReadOptions } from './ipc-options.js';
-import { BatchReader } from './ipc-batch.js';
+import { BatchReader, type BatchBody } from './ipc-batch.js';
 import { check, decodeMessage, decodeSchema, Meta, size, view } from './ipc-metadata.js';
-import { fileBlocks, hasMagic, rangeFileBlocks } from './ipc-file.js';
+import { fileBlocks, hasMagic, rangeFileBlocks, readBuffers } from './ipc-file.js';
 import type { Schema, Metadata } from './schema.js';
 import { RecordBatch, Table } from './table.js';
 
@@ -106,7 +106,7 @@ class StreamReader {
   constructor(limits: ReadSettings) {
     this.limits = limits;
   }
-  accept(message: ReturnType<typeof decodeMessage>, body: Uint8Array) {
+  accept(message: ReturnType<typeof decodeMessage>, body: BatchBody) {
     if (message.kind === 1) {
       check(!this.reader && !body.length, 'unexpected schema');
       this.reader = new BatchReader(decodeSchema(message.header), this.limits.maxDecodedBytes, this.limits.columns);
@@ -152,7 +152,7 @@ export async function* readIPCStream(
   const input = chunks(source);
   const stream = new StreamReader(limits);
   let pending: Uint8Array = new Uint8Array();
-  async function take(n: number, allowEOF = false): Promise<Uint8Array> {
+  async function take(n: number, mode?: 'allowEOF' | 'skip'): Promise<Uint8Array> {
     check(n >= 0, 'negative frame size');
     if (!n) return new Uint8Array();
     let bytes: Uint8Array = new Uint8Array();
@@ -160,11 +160,16 @@ export async function* readIPCStream(
     while (length < n) {
       if (!pending.length) {
         const next = await input.next();
-        if (next.done && allowEOF && !length) return new Uint8Array();
+        if (next.done && mode === 'allowEOF' && !length) return new Uint8Array();
         check(!next.done, 'truncated stream');
         pending = next.value;
       }
       const count = Math.min(n - length, pending.length);
+      if (mode === 'skip') {
+        pending = pending.subarray(count);
+        length += count;
+        continue;
+      }
       const part = pending.subarray(0, count);
       pending = pending.subarray(count);
       if (count === n) return part;
@@ -181,9 +186,26 @@ export async function* readIPCStream(
     }
     return bytes;
   }
+  function takeBody(message: ReturnType<typeof decodeMessage>) {
+    const length = message.length;
+    if (!limits.columns || !stream.reader || message.kind === 1 || length <= pending.length) return take(length);
+    // The file reader's plan groups selected buffers in byte order. Drain
+    // skipped columns and padding so the next frame starts at the right byte.
+    return readBuffers(async groups => {
+      const parts: Uint8Array[] = [];
+      let position = 0;
+      for (const group of groups) {
+        if (group.offset > position) await take(group.offset - position, 'skip');
+        parts.push(await take(group.length));
+        position = group.offset + group.length;
+      }
+      if (position < length) await take(length - position, 'skip');
+      return parts;
+    }, 0, length, stream.reader.ranges(message));
+  }
   try {
     while (true) {
-      const prefix = await take(4, true);
+      const prefix = await take(4, 'allowEOF');
       if (!prefix.length) break;
       let length = view(prefix).getInt32(0, true);
       if (length === -1) length = view(await take(4)).getInt32(0, true);
@@ -191,7 +213,7 @@ export async function* readIPCStream(
       check(length <= limits.maxMetadataBytes, 'metadata limit');
       const message = decodeMessage(await take(length));
       check(message.length <= limits.maxBodyBytes, 'body limit');
-      const batch = stream.accept(message, await take(message.length));
+      const batch = stream.accept(message, await takeBody(message));
       if (batch) yield batch;
     }
     check(stream.reader, 'missing schema');

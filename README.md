@@ -158,7 +158,9 @@ unused columns. The reader checks message framing, field lengths, and buffer
 ranges across the batch. Use the default full read to validate every column.
 The encoded body limit applies to the entire message. The decoded byte limit
 applies to the buffers read in each record or dictionary batch. Streaming
-still transfers the entire encoded message.
+still transfers the entire encoded message. For fragmented input, `readIPCStream`
+skips unused bytes as they arrive and assembles only the selected buffer ranges.
+Contiguous buffers can share the memory of an input chunk.
 
 ## Read an IPC file by byte range
 

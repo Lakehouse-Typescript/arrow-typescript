@@ -127,7 +127,7 @@ function rangeReader(source: Source, concurrency: number, signal?: AbortSignal) 
 // Merge adjacent buffers and their alignment padding, without bridging gaps
 // occupied by other columns. Keep views of the fetched bytes, never a sparse
 // allocation the size of the original record body.
-async function readBuffers(
+export async function readBuffers(
   readMany: ReturnType<typeof rangeReader>['readMany'], start: number, length: number, ranges: Range[],
 ): Promise<BatchBody> {
   ranges.sort((a, b) => a.offset - b.offset);

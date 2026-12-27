@@ -139,6 +139,31 @@ test('selected uncompressed values still share their IPC buffer', () => {
   assert.deepEqual(table.toArray(), [{ keep: 7 }, { keep: 8 }]);
 });
 
+test('fragmented stream projection drains unused bytes without retaining the full body', async () => {
+  const part = id => tableFromArrays({
+    before: [new Uint8Array(65536)], id: Int32Array.of(id), after: [new Uint8Array(65537)],
+  });
+  const bytes = tableToIPC(part(7).concat(part(8)));
+  const options = { columns: ['id'], maxDecodedBytes: 4 };
+  function* fragments(end = bytes.length) {
+    for (let i = 0; i < end; i += 1024) yield bytes.slice(i, Math.min(i + 1024, end));
+  }
+  const batches = await Array.fromAsync(readIPCStream(fragments(), options));
+  assert.deepEqual(batches.map(b => b.get(0)), [{ id: 7 }, { id: 8 }]);
+  for (const batch of batches) assert.ok(batch.getChild('id').buffers[1].buffer.byteLength <= 1024);
+  const [contiguous] = await Array.fromAsync(readIPCStream([bytes], options));
+  assert.equal(contiguous.getChild('id').buffers[1].buffer, bytes.buffer);
+
+  const counts = { columns: [], maxDecodedBytes: 0 };
+  assert.deepEqual((await Array.fromAsync(readIPCStream(fragments(), counts))).map(b => b.numRows), [1, 1]);
+  for (const projection of [options, counts]) {
+    // Missing the last padding byte plus the eight-byte end marker.
+    await assert.rejects(Array.fromAsync(readIPCStream(fragments(bytes.length - 9), projection)), /truncated stream/);
+  }
+  await assert.rejects(Array.fromAsync(readIPCStream(fragments(), { ...options, maxDecodedBytes: 3 })), /decoded buffer limit/);
+  await assert.rejects(Array.fromAsync(readIPCStream(fragments(), { ...counts, maxBodyBytes: 1 })), /body limit/);
+});
+
 test('skipped dictionaries still require a base before a delta or non-null indices', () => {
   const writer = createIPCMessageWriter(input.schema, { dictionaryColumns: ['city', 'unused'] });
   const initial = [...writer.write(input.batches[0])];
