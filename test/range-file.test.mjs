@@ -290,3 +290,30 @@ test('invalid concurrency is rejected before touching the source', async () => {
     await assert.rejects(openIPCFileAsync({ size: 100, readAt: assert.fail }, { maxConcurrentReads }), /maxConcurrentReads/);
   }
 });
+
+test('readRange receives cancellation and skips queued and future reads', async () => {
+  const bytes = tableToIPC(wideTable(), 'file');
+  const controller = new AbortController();
+  const { signal } = controller;
+  const reason = new Error('preview complete');
+  let cancel = false, calls = 0;
+  const source = {
+    size: bytes.length,
+    readRange(offset, length, received) {
+      assert.equal(received, signal);
+      assert.equal(this.size, bytes.length);
+      calls++;
+      if (cancel) controller.abort(reason);
+      return bytes.subarray(offset, offset + length);
+    },
+  };
+  const file = await openIPCFileAsync(source, { signal, maxConcurrentReads: 1 });
+  assert.equal((await file.readBatch(0)).numRows, wideTable().batches[0].numRows);
+  const before = calls;
+  cancel = true;
+  const same = error => error === reason;
+  await assert.rejects(file.readBatch(1), same);
+  await assert.rejects(file.readBatch(0), same);
+  await assert.rejects(openIPCFileAsync(source, { signal }), same);
+  assert.equal(calls, before + 1);
+});

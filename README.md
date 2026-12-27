@@ -187,6 +187,11 @@ buffers, combining adjacent ranges. `columns: []` reads row counts without
 fetching payloads. A full scan of a small file can be faster with one read
 and `openIPCFile` because each remote range adds latency.
 
+You can also supply `{ size, readRange(offset, length, signal) }`. The same
+source shape works for Avro and Parquet. Pass `{ signal }` to
+`openIPCFileAsync` to cancel opening and subsequent batch reads. Each
+active request receives the signal and queued reads stop when it aborts.
+
 By default, up to four `readAt` calls can run at once. The limit is shared
 across all `readBatch` calls on the same open file. Separated column ranges
 can overlap in time while the output keeps the requested column order.

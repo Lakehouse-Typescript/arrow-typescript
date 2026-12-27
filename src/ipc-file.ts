@@ -1,7 +1,7 @@
 import type { BatchBody, BatchReader } from './ipc-batch.js';
 import { check, decodeMessage, decodeSchema, Meta, size, view } from './ipc-metadata.js';
 import type { readLimits } from './ipc-options.js';
-import type { IPCRangeSource } from './ipc-read.js';
+import type { IPCRangeSource, IPCReadRangeSource } from './ipc-read.js';
 import { magic } from './ipc-write.js';
 
 type ReadSettings = ReturnType<typeof readLimits>;
@@ -72,9 +72,12 @@ export function fileBlocks(bytes: Uint8Array, limits: ReadSettings) {
 interface Range { offset: number; length: number }
 const empty = new Uint8Array();
 
+type Source = IPCRangeSource | IPCReadRangeSource;
+
 // Share the limit across header reads and all outstanding batches on this file.
 // Only start as many workers as can make progress, even for very wide schemas.
-function rangeReader(source: IPCRangeSource, concurrency: number) {
+function rangeReader(source: Source, concurrency: number, signal?: AbortSignal) {
+  const method = 'readAt' in source ? 'readAt' : 'readRange';
   let available = concurrency;
   const waiting: (() => void)[] = [];
 
@@ -91,9 +94,13 @@ function rangeReader(source: IPCRangeSource, concurrency: number) {
           // Another worker may have failed while we were waiting.
           if (failure) return;
           const { offset, length } = ranges[i]!;
-          const bytes = await source.readAt(offset, length);
-          if (!(bytes instanceof Uint8Array)) throw new TypeError('Expected Uint8Array from readAt');
-          check(bytes.byteLength === length, 'incorrect readAt length');
+          signal?.throwIfAborted();
+          const bytes = 'readAt' in source
+            ? await source.readAt(offset, length, signal)
+            : await source.readRange(offset, length, signal);
+          signal?.throwIfAborted();
+          if (!(bytes instanceof Uint8Array)) throw new TypeError(`Expected Uint8Array from ${method}`);
+          check(bytes.byteLength === length, `incorrect ${method} length`);
           results[i] = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         } catch (error) {
           // Stop issuing sibling reads and drain the ones already in flight.
@@ -156,13 +163,13 @@ async function readBuffers(
   };
 }
 
-export async function rangeFileBlocks(source: IPCRangeSource, limits: ReadSettings, concurrency = 4) {
+export async function rangeFileBlocks(source: Source, limits: ReadSettings, concurrency = 4, signal?: AbortSignal) {
   const size = source.size;
   check(Number.isSafeInteger(size) && size >= 18, 'invalid file size');
   if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
     throw new RangeError('maxConcurrentReads must be a positive safe integer');
   }
-  const { readAt, readMany } = rangeReader(source, concurrency);
+  const { readAt, readMany } = rangeReader(source, concurrency, signal);
   const end = size - 10;
   const markers = await readMany([{ offset: 0, length: magic.length }, { offset: end, length: 10 }]);
   check(hasMagic(markers[0]!, 0), 'missing file magic');

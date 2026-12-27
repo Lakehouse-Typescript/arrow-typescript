@@ -26,10 +26,18 @@ export function openIPCFile(input: Uint8Array | ArrayBuffer, options: IPCReadOpt
 export interface IPCRangeSource {
   readonly size: number;
   /** Return exactly length bytes. The reader can retain views of the returned data. */
-  readAt(offset: number, length: number): Uint8Array | Promise<Uint8Array>;
+  readAt(offset: number, length: number, signal?: AbortSignal): Uint8Array | Promise<Uint8Array>;
+}
+
+export interface IPCReadRangeSource {
+  readonly size: number;
+  /** Return exactly length bytes starting at offset. */
+  readRange(offset: number, length: number, signal?: AbortSignal): Uint8Array | Promise<Uint8Array>;
 }
 
 export interface IPCFileReadOptions extends IPCReadOptions {
+  /** Cancels opening and subsequent reads from this file. */
+  signal?: AbortSignal;
   /** Maximum simultaneous readAt calls across this file, including concurrent batches. Defaults to 4. */
   maxConcurrentReads?: number;
 }
@@ -39,9 +47,12 @@ export interface AsyncIPCFile extends Omit<IPCFile, 'readBatch'> {
 }
 
 /** Open an IPC file by range, fetching only selected column buffers when projected. */
-export async function openIPCFileAsync(source: IPCRangeSource, options: IPCFileReadOptions = {}): Promise<AsyncIPCFile> {
+export async function openIPCFileAsync(source: IPCRangeSource | IPCReadRangeSource, options: IPCFileReadOptions = {}): Promise<AsyncIPCFile> {
+  const { signal, maxConcurrentReads } = options;
+  signal?.throwIfAborted();
   const limits = readLimits(options);
-  const { info, dictionaries, records, block, footer } = await rangeFileBlocks(source, limits, options.maxConcurrentReads);
+  const { info, dictionaries, records, block, footer } =
+    await rangeFileBlocks(source, limits, maxConcurrentReads, signal);
   const reader = new BatchReader(info, limits.maxDecodedBytes, limits.columns);
   for (let i = 0; i < dictionaries.length; ++i) {
     const { message, body } = await block(2, i, reader);
@@ -52,6 +63,7 @@ export async function openIPCFileAsync(source: IPCRangeSource, options: IPCFileR
     fileMetadata: footer.metadata(4),
     numRecordBatches: records.length,
     async readBatch(index: number) {
+      signal?.throwIfAborted();
       const { message, body } = await block(3, index, reader);
       return reader.batch(message, body);
     },
