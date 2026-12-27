@@ -35,6 +35,7 @@ export declare class Vector<T extends DataType = DataType> implements Iterable<V
     };
     isValid(index: number): boolean;
     get(index: number): ValueOf<T> | null;
+    protected static inputValue(vector: Vector, index: number): unknown;
     private value;
     slice(start?: number, end?: number): Vector<T>;
     private byteWidth;

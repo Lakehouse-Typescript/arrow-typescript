@@ -2,7 +2,7 @@ import { decodeUtf8, packBytes, Utf8Cache } from './utf8.js';
 import { appendBits, bit, countValid, setBit } from './bitmap.js';
 import { combineViews, isByteView, packViews, validateViews } from './byte-view.js';
 import { halfBits, halfNumber } from './float16.js';
-import { unionChildById, unionLayout } from './union.js';
+import { maskedValue, unionChildById, unionLayout } from './union.js';
 import {
   equal, field, list, numericArrays, offsetWidth, physical, struct, validateType,
   type DataType, type NumericType, type TypedArray, type ValueOf,
@@ -92,7 +92,7 @@ function build(type: DataType, values: Values): Layout {
     const ids = new Uint8Array(length);
     const dense = type.kind === 'denseUnion';
     const offsets = dense ? new Int32Array(length) : undefined;
-    const children = type.fields.map((): unknown[] => dense ? [] : Array(length).fill(null));
+    const children = type.fields.map(f => dense || !length ? [] : Array<unknown>(length).fill(maskedValue(f.type)));
     for (let i = 0; i < length; i++) {
       const item = values[i];
       if (!isRow(item) || typeof item.typeId !== 'number') throw new TypeError('Expected a tagged union value');
@@ -167,7 +167,8 @@ function build(type: DataType, values: Values): Layout {
               if (v != null && v.length !== type.size) throw new RangeError('Fixed-size list length mismatch');
               if (type.size * length > 0x7fffffff) throw new RangeError('Fixed-size list child too large');
               if (v == null) {
-                for (let k = 0; k < type.size; k++) items.push(null);
+                const hidden = type.size ? maskedValue(type.child.type) : null;
+                for (let k = 0; k < type.size; k++) items.push(hidden);
                 continue;
               }
             } else sizes.push(v?.length ?? 0);
@@ -185,8 +186,9 @@ function build(type: DataType, values: Values): Layout {
         for (const v of values) if (v != null && !isRow(v)) throw new TypeError('Expected object for struct');
         for (const f of type.fields) {
           const column = Array.from(values as readonly unknown[], row => {
+            if (row == null) return maskedValue(f.type);
             const v = property(row, f.name);
-            if (row != null && v == null && !f.nullable) throw new TypeError('Null in required field ' + f.name);
+            if (v == null && !f.nullable) throw new TypeError('Null in required field ' + f.name);
             return v;
           });
           children.push(vectorFromArray(column, f.type));
@@ -242,6 +244,10 @@ function bitmapRange(bytes: Uint8Array, offset: number, length: number) {
   const result = new Uint8Array(Math.ceil(length / 8));
   appendBits(result, 0, bytes, offset, length);
   return result;
+}
+
+function childValue(vector: Vector, index: number): unknown {
+  return vector.get(index);
 }
 
 export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T> | null> {
@@ -321,14 +327,26 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
     return this.value(i) as ValueOf<T>;
   }
 
-  private value(i: number): unknown {
+  // Rebuilding a vector requires tagged union inputs. Normal get() calls
+  // keep returning just the active child, even when the union is nested.
+  protected static inputValue(vector: Vector, index: number): unknown {
+    const type = vector.type;
+    if (typeof type !== 'object' || !('fields' in type || 'child' in type)) return vector.get(index);
+    if (!vector.isValid(index)) return maskedValue(type);
+    if (vector.layout.deferred) return Vector.inputValue(vector.compact(), index);
+    return vector.value(vector.offset + index, true);
+  }
+
+  private value(i: number, tagged = false): unknown {
+    const read = tagged ? Vector.inputValue : childValue;
     const type = this.type;
     if (typeof type === 'object' && 'typeIds' in type) {
       const { child, row } = this.unionEntry(i - this.offset);
-      return this.children[child]!.get(row);
+      const value = read(this.children[child]!, row);
+      return tagged ? { typeId: type.typeIds[child], value } : value;
     }
     if (typeof type === 'object' && type.kind === 'fixedSizeList') {
-      return Array.from({ length: type.size }, (_, j) => this.children[0]!.get(i * type.size + j));
+      return Array.from({ length: type.size }, (_, j) => read(this.children[0]!, i * type.size + j));
     }
     if (this.offsets) {
       const start = Number(this.offsets[i]), end = Number(this.offsets[i + 1]);
@@ -338,9 +356,9 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
         if (type.kind === 'map') {
           // Map offsets address the entry struct, which can itself be a slice.
           const keys = child.children[0]!, values = child.children[1]!;
-          for (let j = start + child.offset; j < end + child.offset; j++) items.push([keys.get(j), values.get(j)]);
+          for (let j = start + child.offset; j < end + child.offset; j++) items.push([read(keys, j), read(values, j)]);
         } else {
-          for (let j = start; j < end; j++) items.push(child.get(j));
+          for (let j = start; j < end; j++) items.push(read(child, j));
         }
         return items;
       }
@@ -348,7 +366,7 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
       return type === 'utf8' || type === 'largeUtf8' ? decodeUtf8(data, start, end) : data.subarray(start, end);
     }
     if (typeof type === 'object') {
-      if (type.kind === 'struct') return Object.fromEntries(type.fields.map((f, k) => [f.name, this.children[k]!.get(i)]));
+      if (type.kind === 'struct') return Object.fromEntries(type.fields.map((f, k) => [f.name, read(this.children[k]!, i)]));
       const data = this.buffers[1]!;
       if (type.kind === 'fixedSizeBinary') return data.subarray(i * type.byteWidth, (i + 1) * type.byteWidth);
       if (type.kind === 'decimal') {

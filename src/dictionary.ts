@@ -1,6 +1,7 @@
 import { bit } from './bitmap.js';
 import { DeferredVector } from './deferred.js';
 import { numericArrays, type DataType, type NumericType, type TypedArray, type ValueOf } from './schema.js';
+import { containsUnion, maskedValue } from './union.js';
 import { makeVector, type Vector, vectorFromArray } from './vector.js';
 
 export function indexData(indices: Vector): TypedArray {
@@ -91,7 +92,19 @@ export class DictionaryVector<T extends DataType = DataType> extends DeferredVec
   }
 
   protected materialize(): Vector<T> {
-    return vectorFromArray(this.toArray(), this.type);
+    if (!containsUnion(this.type)) return vectorFromArray(this.toArray(), this.type);
+    // get() exposes only the active value, which can itself look like a tag.
+    // Decode each referenced entry once, retaining tags even inside containers.
+    const entries = new Map<number, unknown>();
+    const values = new Array<unknown>(this.length);
+    for (let i = 0; i < this.length; i++) {
+      const code = this.indices.isValid(i) ? Number(this.codes[i]) : -1;
+      if (!entries.has(code)) {
+        entries.set(code, code < 0 ? maskedValue(this.type) : DictionaryVector.inputValue(this.dictionary, code));
+      }
+      values[i] = entries.get(code);
+    }
+    return vectorFromArray(values, this.type);
   }
 }
 

@@ -1,10 +1,55 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  createIPCMessageReader, createIPCMessageWriter, field, inspectIPCBatches, largeList, list, mapType, recordBatchFromArrays,
+  createIPCMessageReader, createIPCMessageWriter, DictionaryVector, field, fixedSizeList, inspectIPCBatches,
+  largeList, list, mapType, recordBatchFromArrays, struct,
   tableFromIPC, tableToIPC, union, Vector, vectorFromArray, vectorFromBuffers, vectorFromUtf8, writeIPCStream,
 } from 'arrow-typescript';
 import { decodeMessage } from '../dist/ipc-metadata.js';
+
+for (const kind of ['denseUnion', 'sparseUnion']) {
+  const choice = union(kind, [field('n', 'int32'), field('s', 'utf8')], [11, 7]);
+  const text = { typeId: 7, value: 'ok' };
+
+  test(kind + ' fills hidden child slots without accepting untagged values', () => {
+    const record = struct([field('choice', choice, false)]);
+    const pair = fixedSizeList(choice, 2, false);
+    const outer = union('sparseUnion', [field('choice', choice), field('flag', 'bool')], [5, 9]);
+    const batch = recordBatchFromArrays({
+      record: vectorFromArray([null, { choice: text }], record),
+      pair: vectorFromArray([null, [text, { typeId: 11, value: 3 }]], pair),
+      outer: vectorFromArray([{ typeId: 9, value: true }, { typeId: 5, value: text }], outer),
+    });
+    const result = tableFromIPC(tableToIPC(batch));
+    assert.deepEqual(result.toArray(), [
+      { record: null, pair: null, outer: true },
+      { record: { choice: 'ok' }, pair: ['ok', 3], outer: 'ok' },
+    ]);
+    assert.deepEqual([...result.getChild('outer').children[0].buffers[0]], [11, 7]);
+    assert.throws(() => vectorFromArray([null], choice), /tagged union/);
+    assert.throws(() => vectorFromArray([{}], struct([field('choice', choice)])), /tagged union/);
+  });
+
+  test(kind + ' dictionary compaction preserves the tag even when a payload looks tagged', () => {
+    const payload = struct([field('typeId', 'int32'), field('value', 'utf8')]);
+    const type = union(kind, [field('record', payload), field('text', 'utf8')], [42, 77]);
+    const value = { typeId: 77, value: 'Hanoi' };
+    const values = [{ typeId: 77, value: 'unused' }, { typeId: 42, value }, { typeId: 77, value: null }];
+    const indices = vectorFromArray([0, 1, null, 2, 1, 0], 'int8').slice(1, -1);
+    const column = new DictionaryVector(indices, vectorFromArray(values, type));
+    const items = new DictionaryVector(indices, vectorFromArray(values.map(x => [x]), list(type)));
+    assert.deepEqual(column.slice(0, 1).compact().get(0), value);
+    for (const format of ['file', 'stream']) {
+      const bytes = tableToIPC(recordBatchFromArrays({ column, items }), format);
+      assert.ok(!Buffer.from(bytes).includes('unused'));
+      const result = tableFromIPC(bytes);
+      assert.deepEqual(result.getChild('column').toArray(), [value, null, null, value]);
+      assert.deepEqual([...result.getChild('column').buffers[0]], [42, 42, 77, 42]);
+      assert.deepEqual(result.getChild('items').toArray(), [[value], null, [null], [value]]);
+      assert.deepEqual([...result.getChild('items').children[0].buffers[0]], [42, 77, 42]);
+    }
+  });
+}
 
 test('one logical Int32 shares storage but writes only four data bytes', async () => {
   const data = new Int32Array(1_000_000).fill(42);
