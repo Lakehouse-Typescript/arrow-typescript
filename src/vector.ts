@@ -378,11 +378,24 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
 
   slice(start = 0, end = this.length): Vector<T> {
     const [first, last] = sliceBounds(this.length, start, end);
+    const length = last - first;
     let nullCount = 0;
-    if (this.nullCount === this.length) nullCount = last - first;
-    else if (this.nullCount) nullCount = last - first - countValid(this.buffers[0]!, this.offset + first, last - first);
+    if (length === this.length) nullCount = this.nullCount;
+    else if (this.nullCount === this.length) nullCount = length;
+    else if (this.nullCount && length) {
+      const bitmap = this.buffers[0]!;
+      const removed = this.length - length;
+      // For a wide slice, subtract the nulls in the two discarded ranges.
+      if (removed < length) {
+        const validBefore = countValid(bitmap, this.offset, first);
+        const validAfter = countValid(bitmap, this.offset + last, this.length - last);
+        nullCount = this.nullCount - (removed - validBefore - validAfter);
+      } else {
+        nullCount = length - countValid(bitmap, this.offset + first, length);
+      }
+    }
     return makeVector(this.type, {
-      length: last - first, nullCount, buffers: this.buffers, children: this.children,
+      length, nullCount, buffers: this.buffers, children: this.children,
     }, this.offset + first, true);
   }
 

@@ -25,6 +25,24 @@ test('raw vectors share buffers and validate physical layouts', () => {
   }), /union offset/);
 });
 
+test('nullable slices count only the source range, including unaligned nested slices', () => {
+  const rows = Array.from({ length: 41 }, (_, i) => i % 5 < 2 ? null : i);
+  const source = vectorFromArray(rows, 'int32');
+  for (let offset = 0; offset < 8; offset++) {
+    const parent = source.slice(offset, -2);
+    const expected = rows.slice(offset, -2);
+    for (let start = 0; start <= parent.length; start++) {
+      for (let end = start; end <= parent.length; end++) {
+        const slice = parent.slice(start, end);
+        const values = expected.slice(start, end);
+        assert.equal(slice.nullCount, values.filter(x => x === null).length);
+        assert.equal(slice.buffers[0], source.buffers[0]);
+        assert.deepEqual(slice.toArray(), values);
+      }
+    }
+  }
+});
+
 for (const format of ['file', 'stream']) {
   test(format + ' reports raw buffers and compression for custom codecs', () => {
     const batch = recordBatchFromArrays({ id: vectorFromArray([1, 2, null], 'uint32') });
