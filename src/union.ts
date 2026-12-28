@@ -1,12 +1,16 @@
 import type { DataType } from './schema.js';
 import type { Vector } from './vector.js';
 
-// A masked slot still needs a real type id. Follow the first child until
-// reaching a type that can represent null without another union tag.
+// A null parent or inactive sparse child still needs a physical tag. Keep
+// its padding distinct from a null supplied for an active required field.
+export const maskedUnionNull = Symbol('masked union null');
+
 export function maskedValue(type: DataType): unknown {
   if (typeof type !== 'object' || !('typeIds' in type)) return null;
   if (!type.fields.length) throw new TypeError('Cannot fill an empty union');
-  return { typeId: type.typeIds[0], value: maskedValue(type.fields[0]!.type) };
+  // A null dictionary index also uses this path when expanded into a union.
+  const index = Math.max(0, type.fields.findIndex(f => f.nullable));
+  return { typeId: type.typeIds[index], value: maskedValue(type.fields[index]!.type) ?? maskedUnionNull };
 }
 
 export function containsUnion(type: DataType): boolean {

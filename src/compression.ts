@@ -1,6 +1,6 @@
 import { check, size, view } from './ipc-metadata.js';
 import { decodeLZ4, encodeLZ4 } from './lz4.js';
-import type { Compression } from './ipc-options.js';
+import type { Compression, IPCReadOptions, IPCWriteOptions } from './ipc-options.js';
 
 interface Zlib {
   zstdCompressSync(data: Uint8Array): Uint8Array;
@@ -11,13 +11,15 @@ interface Zlib {
 function zlib(): Zlib {
   const runtime = globalThis as { process?: { getBuiltinModule?: (name: 'node:zlib') => Zlib } };
   const module = runtime.process?.getBuiltinModule?.('node:zlib');
-  if (!module?.zstdDecompressSync) throw new Error('Zstandard IPC requires the Node.js Zstandard codec');
+  if (!module?.zstdDecompressSync) throw new Error('Supply a zstd codec for Zstandard IPC or use Node.js with Zstandard support');
   return module;
 }
 
-export function compress(bytes: Uint8Array, codec: Compression) {
+export function compress(bytes: Uint8Array, codec: Compression, zstd?: IPCWriteOptions['zstd']) {
   if (!bytes.length) return bytes;
-  const encoded = bytes.length < 16 ? bytes : codec === 'lz4' ? encodeLZ4(bytes) : zlib().zstdCompressSync(bytes);
+  const encoded = bytes.length < 16 ? bytes : codec === 'lz4' ? encodeLZ4(bytes) :
+    zstd === undefined ? zlib().zstdCompressSync(bytes) : zstd.compress(bytes);
+  if (!(encoded instanceof Uint8Array) || !encoded.length) throw new TypeError('Expected compressed IPC bytes');
   const payload = encoded.length < bytes.length ? encoded : bytes;
   const result = new Uint8Array(8 + payload.length);
   view(result).setBigInt64(0, payload === bytes ? -1n : BigInt(bytes.length), true);
@@ -25,7 +27,7 @@ export function compress(bytes: Uint8Array, codec: Compression) {
   return result;
 }
 
-export function decompress(bytes: Uint8Array, codec: Compression, remaining: number) {
+export function decompress(bytes: Uint8Array, codec: Compression, remaining: number, zstd?: IPCReadOptions['zstd']) {
   if (!bytes.length) return bytes;
   check(bytes.length >= 8, 'compressed buffer prefix');
   const declared = view(bytes).getBigInt64(0, true);
@@ -34,7 +36,12 @@ export function decompress(bytes: Uint8Array, codec: Compression, remaining: num
   const length = size(declared);
   check(length <= remaining, 'decoded buffer limit');
   if (codec === 'lz4') return decodeLZ4(payload, length);
-  const result = zlib().zstdDecompressSync(payload, { maxOutputLength: Math.max(1, length) });
+  const result = zstd === undefined
+    ? zlib().zstdDecompressSync(payload, { maxOutputLength: Math.max(1, length) })
+    : zstd.decompress(payload, length);
+  if (!(result instanceof Uint8Array)) throw new TypeError('Expected decompressed IPC bytes');
   check(result.length === length, 'Zstandard output length');
+  // A WebAssembly decoder can reuse its output memory on the next call.
+  if (zstd !== undefined) return new Uint8Array(result);
   return new Uint8Array(result.buffer, result.byteOffset, result.length);
 }

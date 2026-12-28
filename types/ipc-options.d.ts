@@ -1,7 +1,15 @@
 export declare const maxNestingDepth = 64;
 export type Compression = 'lz4' | 'zstd';
+/** Synchronous operations on individual Zstandard frames. */
+export interface ZstdCodec {
+    compress(data: Uint8Array): Uint8Array;
+    /** Limit output to the declared size and return exactly that many bytes. */
+    decompress(data: Uint8Array, decodedLength: number): Uint8Array;
+}
 export interface IPCWriteOptions {
     compression?: Compression;
+    /** Use this encoder for Zstandard buffers in this writer. */
+    zstd?: Pick<ZstdCodec, 'compress'>;
     /** Top-level UTF-8 fields to encode. Use [] for plain output. */
     dictionaryColumns?: readonly string[];
 }
@@ -14,9 +22,12 @@ export interface IPCReadLimits {
     maxDecodedBytes?: number;
 }
 export interface IPCReadOptions extends IPCReadLimits {
+    /** Use this decoder for Zstandard buffers in this reader. */
+    zstd?: Pick<ZstdCodec, 'decompress'>;
     /** Top-level names in output order. An empty list retains just the row counts. */
     columns?: readonly string[];
 }
 export declare function readLimits(options: IPCReadOptions): Required<IPCReadLimits> & {
     columns: readonly string[] | undefined;
+    zstd: IPCReadOptions['zstd'];
 };

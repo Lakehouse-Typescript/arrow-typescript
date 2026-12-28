@@ -35,25 +35,34 @@ export function decodeUtf8(data: Uint8Array, start: number, end: number) {
 // cache and compare the bytes on every hit, including colliding prefixes.
 const cacheSize = 128;
 export class Utf8Cache {
-  private readonly starts = new Float64Array(cacheSize);
+  static readonly maxLength = 64;
+  private stride = 8;
+  private bytes = new Uint8Array(cacheSize * this.stride);
   private readonly lengths = new Uint8Array(cacheSize);
   private readonly values: string[] = [];
   hits = 0;
 
   read(data: Uint8Array, start: number, end: number): string {
     const length = end - start;
+    // Keep a snapshot of the bytes that produced each string. Comparing two
+    // offsets into the same borrowed buffer can miss an edit at either offset.
+    if (length > this.stride) {
+      while (this.stride < length) this.stride *= 2;
+      this.bytes = new Uint8Array(cacheSize * this.stride);
+      this.lengths.fill(0);
+    }
     const slot = (data[start]! * 31 + data[end - 2]! * 13 + data[end - 1]! + length) & (cacheSize - 1);
+    const previous = slot * this.stride;
     if (this.lengths[slot] === length) {
-      const previous = this.starts[slot]!;
       let i = 0;
-      while (i < length && data[previous + i] === data[start + i]) i++;
+      while (i < length && this.bytes[previous + i] === data[start + i]) i++;
       if (i === length) {
         this.hits++;
         return this.values[slot]!;
       }
     }
     const value = decodeUtf8(data, start, end);
-    this.starts[slot] = start;
+    for (let i = 0; i < length; i++) this.bytes[previous + i] = data[start + i]!;
     this.lengths[slot] = length;
     this.values[slot] = value;
     return value;

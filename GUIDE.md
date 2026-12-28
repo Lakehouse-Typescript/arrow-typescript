@@ -201,7 +201,7 @@ length and null count are optional.
 ## Compression and metadata
 
 Use LZ4 or Zstandard for files and streams. Readers detect compression per
-batch. LZ4 runs in TypeScript. Zstandard uses the codec included in Node.js.
+batch. LZ4 runs in TypeScript. Zstandard defaults to the Node.js codec.
 The default writer produces uncompressed IPC.
 
 ```ts
@@ -223,6 +223,33 @@ Access custom metadata on `table.schema.metadata`, each field’s `metadata`,
 `batch.metadata`, and `table.fileMetadata` for file footers. A record batch
 takes metadata as its fourth argument, after the row count. A table takes
 file metadata as its third argument.
+
+### Use Zstandard in a browser or Worker
+
+Pass a synchronous decoder in `zstd`. For example, install `fzstd` in your app
+and use it to read compressed Arrow IPC files from PyArrow.
+
+```ts
+import { decompress } from 'fzstd';
+import { tableFromIPC, type ZstdCodec } from 'arrow-typescript';
+
+const zstd: Pick<ZstdCodec, 'decompress'> = {
+  decompress(data, size) {
+    return decompress(data, new Uint8Array(size));
+  },
+};
+const bytes = await (await fetch('/events.arrow')).arrayBuffer();
+const events = tableFromIPC(bytes, { zstd, columns: ['id'] });
+```
+
+The reader checks the declared size against `maxDecodedBytes` before calling
+the decoder. Return exactly that many bytes. Each result is copied so the
+decoder can reuse its workspace.
+
+To write data, pass `{ compression: 'zstd', zstd: { compress } }` with a
+function that returns one compressed frame as a `Uint8Array`. Initialize
+WebAssembly codecs before opening the reader or writer. Each file, stream
+or message session uses its own options.
 
 ## Format support
 
@@ -248,11 +275,12 @@ offsets through their regular and large variants.
 | Map | ordered key-value pairs, preserving duplicate keys |
 | DenseUnion, SparseUnion | active child value, with physical tags available through `unionEntry` |
 
-Use `union('denseUnion', [field('n', 'int32'), field('s', 'utf8')], [3, 7])`
+Use `union('denseUnion', [field('n', 'int32', false), field('s', 'utf8')], [3, 7])`
 with input values like `{ typeId: 7, value: 'Berlin' }`. Both union layouts
 retain their type IDs through IPC. Readers accept the extra validity
-buffer slot in V4 unions with zero top-level nulls. Represent a null by
-setting the active child value to null.
+buffer slot in V4 unions with zero top-level nulls. The active child controls
+nullability. Here, tag `3` requires an integer and tag `7` accepts either text
+or a null such as `{ typeId: 7, value: null }`.
 
 Specify time and duration as `{ kind: 'time', unit: 'ms' }` or
 `{ kind: 'duration', unit: 'us' }`. Units are `s`, `ms`, `us` and `ns`.

@@ -3,7 +3,7 @@ export { Vector, vectorFromArray, vectorFromUtf8, vectorFromBuffers, type Vector
 export { RecordBatch, Table, recordBatchFromArrays, tableFromArrays, tableFromRows, type Columns, type Row, } from './table.js';
 export { openIPCFile, openIPCFileAsync, readIPCStream, tableFromIPC, type IPCFileInput, type RangeSource, type IPCFile, type AsyncIPCFile, type IPCRangeSource, type IPCReadRangeSource, type IPCFileReadOptions, } from './ipc-read.js';
 export { tableToIPC, writeIPCStream } from './ipc-write.js';
-export type { Compression, IPCReadLimits, IPCReadOptions, IPCWriteOptions } from './ipc-options.js';
+export type { Compression, IPCReadLimits, IPCReadOptions, IPCWriteOptions, ZstdCodec } from './ipc-options.js';
 export { ChunkedVector } from './chunked.js';
 export { DictionaryVector, dictionaryFromArray } from './dictionary.js';
 export { createIPCMessageWriter, type IPCMessage } from './ipc-write.js';

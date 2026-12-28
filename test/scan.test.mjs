@@ -27,6 +27,19 @@ for (const type of ['utf8', 'largeUtf8']) {
   });
 }
 
+test('cached UTF-8 labels are compared with the bytes that were decoded', () => {
+  const valueOffsets = Int32Array.from({ length: 129 }, (_, i) => i * 6);
+  const data = new TextEncoder().encode('abcxyz'.repeat(128));
+  const v = vectorFromUtf8({ valueOffsets, data });
+  for (let i = 0; i < 16; i++) assert.equal(v.get(0), 'abcxyz');
+  data[2] = 100;
+  assert.equal(v.get(0), 'abdxyz');
+  assert.equal(v.get(1), 'abcxyz');
+  data[8] = 0xff;
+  assert.throws(() => v.get(1), TypeError);
+  assert.equal(v.get(2), 'abcxyz');
+});
+
 test('packed UTF-8 validates unseen bytes even when a matching label is cached', () => {
   const valueOffsets = Int32Array.from({ length: 257 }, (_, i) => i * 6);
   const data = new TextEncoder().encode('abcxyz'.repeat(256));

@@ -3,7 +3,7 @@ import { countValid } from './bitmap.js';
 import { isByteView, validateViews } from './byte-view.js';
 import { DictionaryVector } from './dictionary.js';
 import { decompress } from './compression.js';
-import type { Compression } from './ipc-options.js';
+import type { Compression, readLimits } from './ipc-options.js';
 import { check, size, view, type decodeMessage, type decodeSchema, type Meta } from './ipc-metadata.js';
 import { equal, field, numericArrays, offsetWidth, physical, schema, type Field, type Schema } from './schema.js';
 import { RecordBatch } from './table.js';
@@ -62,13 +62,13 @@ export class BatchReader {
   readonly schema: Schema;
 
   private readonly info: SchemaInfo;
-  private readonly maxDecodedBytes: number;
+  private readonly limits: ReturnType<typeof readLimits>;
   private readonly projection?: ReturnType<typeof project>;
 
-  constructor(info: SchemaInfo, maxDecodedBytes: number, columns?: readonly string[]) {
+  constructor(info: SchemaInfo, limits: ReturnType<typeof readLimits>) {
     this.info = info;
-    this.maxDecodedBytes = maxDecodedBytes;
-    if (columns) this.projection = project(info, columns);
+    this.limits = limits;
+    if (limits.columns) this.projection = project(info, limits.columns);
     this.schema = this.projection?.schema ?? info.schema;
   }
 
@@ -148,7 +148,8 @@ export class BatchReader {
       check(codec.byte(1) === 0 && codec.byte(0) <= 1, 'unsupported compression method or codec');
       compression = codec.byte(0) ? 'zstd' : 'lz4';
     }
-    let remaining = this.maxDecodedBytes;
+    const { maxDecodedBytes, zstd } = this.limits;
+    let remaining = maxDecodedBytes;
     const rows = readCount(header.long(0));
     const nodes = header.vector(1, 16), buffers = header.vector(2, 16);
     const variadic = header.vector(4, 8);
@@ -174,7 +175,7 @@ export class BatchReader {
         return empty;
       }
       const bytes = body.subarray(offset, offset + length);
-      const decoded = compression ? decompress(bytes, compression, remaining) : bytes;
+      const decoded = compression ? decompress(bytes, compression, remaining, zstd) : bytes;
       check(decoded.length >= minimum, 'buffer bounds');
       remaining -= decoded.length;
       check(remaining >= 0, 'decoded buffer limit');

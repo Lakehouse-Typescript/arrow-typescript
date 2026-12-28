@@ -65,7 +65,7 @@ export async function openIPCFileAsync(input: IPCFileInput, options: IPCFileRead
   const limits = readLimits(options);
   const { info, dictionaries, records, block, footer } =
     await rangeFileBlocks(asRangeSource(input), limits, maxConcurrentReads, signal);
-  const reader = new BatchReader(info, limits.maxDecodedBytes, limits.columns);
+  const reader = new BatchReader(info, limits);
   for (let i = 0; i < dictionaries.length; ++i) {
     const { message, body } = await block(2, i, reader);
     reader.dictionary(message, body, 'file');
@@ -84,7 +84,7 @@ export async function openIPCFileAsync(input: IPCFileInput, options: IPCFileRead
 
 function readFile(bytes: Uint8Array, limits: ReadSettings): IPCFile {
   const { info, dictionaries, records, block, footer } = fileBlocks(bytes, limits);
-  const reader = new BatchReader(info, limits.maxDecodedBytes, limits.columns);
+  const reader = new BatchReader(info, limits);
   for (let i = 0; i < dictionaries.length; ++i) {
     const { message, body } = block(2, i);
     reader.dictionary(message, body, 'file');
@@ -109,7 +109,7 @@ class StreamReader {
   accept(message: ReturnType<typeof decodeMessage>, body: BatchBody) {
     if (message.kind === 1) {
       check(!this.reader && !body.length, 'unexpected schema');
-      this.reader = new BatchReader(decodeSchema(message.header), this.limits.maxDecodedBytes, this.limits.columns);
+      this.reader = new BatchReader(decodeSchema(message.header), this.limits);
     } else {
       check(this.reader, 'expected schema before data');
       if (message.kind === 2) this.reader.dictionary(message, body, 'stream');

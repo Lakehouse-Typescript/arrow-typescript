@@ -5,6 +5,44 @@ import {
   tableFromRows, timestamp, vectorFromArray,
 } from 'arrow-typescript';
 
+test('row projection preserves nullable cells and independent vector contents', () => {
+  const spec = schema([field('id', 'int64', false), field('__proto__', 'utf8'), field('values', list('int32'))]);
+  const rows = Array.from({ length: 513 }, (_, i) => ({
+    id: 9007199254740993n + BigInt(i), ...(i % 3 ? { ['__proto__']: '東京' } : {}),
+    values: i % 5 ? [i, i + 1] : null, ignored: true,
+  }));
+  const table = tableFromRows(rows, spec);
+  assert.deepEqual(table.toArray(), rows.map(row => ({
+    id: row.id, ['__proto__']: Object.hasOwn(row, '__proto__') ? row.__proto__ : null, values: row.values,
+  })));
+  assert.throws(() => tableFromRows([...rows, { values: [] }], spec), /required/);
+  assert.deepEqual(tableFromRows([{ '11': 11 }, { '2': 2 }]).schema.fields.map(f => f.name), ['2', '11']);
+});
+
+test('row getters can shrink, grow or replace rows during a column projection', () => {
+  const spec = schema([field('a', 'int32'), field('b', 'int32')]);
+  const shrinking = [{ a: 1, get b() { shrinking.pop(); return 3; } }, { a: 2, b: 4 }];
+  assert.deepEqual(tableFromRows(shrinking, spec).toArray(), [{ a: 1, b: 3 }, { a: 2, b: null }]);
+  const growing = [{ a: 1, get b() { growing.push({ a: 2, b: 4 }); return 3; } }];
+  assert.deepEqual(tableFromRows(growing, spec).toArray(), [{ a: 1, b: 3 }]);
+  const replaced = [{ a: 1, get b() { replaced[1] = Object.assign(new Date(), { b: 5 }); return 3; } },
+    { a: 2, b: 4 }];
+  assert.deepEqual(tableFromRows(replaced, spec).toArray(), [{ a: 1, b: 3 }, { a: 2, b: null }]);
+  const sparse = [{ a: 1, b: 2 }, , { a: 3, b: 4 }];
+  assert.deepEqual(tableFromRows(sparse, spec).get(1), { a: null, b: null });
+});
+
+test('top-level getters run before encoding earlier nested values', () => {
+  const calls = [];
+  const nested = { get value() { calls.push('nested'); return 7; } };
+  const bytes = Uint8Array.of(1);
+  const row = { nested, bytes, get last() { calls.push('last'); bytes[0] = 2; return true; } };
+  const spec = schema([field('nested', struct([field('value', 'int32')])), field('bytes', 'binary'),
+    field('last', 'bool')]);
+  assert.deepEqual(tableFromRows([row], spec).get(0), { nested: { value: 7 }, bytes: Uint8Array.of(2), last: true });
+  assert.deepEqual(calls, ['last', 'nested']);
+});
+
 test('numeric typed array views share their original storage', () => {
   for (const Ctor of [Int8Array, Uint8Array, Int16Array, Uint16Array, Int32Array, Uint32Array,
     Float32Array, Float64Array, BigInt64Array, BigUint64Array]) {

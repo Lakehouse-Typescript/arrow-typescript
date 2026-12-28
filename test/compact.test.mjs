@@ -11,6 +11,57 @@ for (const kind of ['denseUnion', 'sparseUnion']) {
   const choice = union(kind, [field('n', 'int32'), field('s', 'utf8')], [11, 7]);
   const text = { typeId: 7, value: 'ok' };
 
+  test(kind + ' enforces nullability on the selected child with custom type IDs', () => {
+    const type = union(kind, [field('id', 'int32', false), field('note', 'utf8')], [101, 0]);
+    const id = { typeId: 101, value: 0 };
+    const missing = { typeId: 0, value: null };
+    for (const item of [{ typeId: 101, value: null }, { typeId: 101 }, { typeId: 101, value: undefined }]) {
+      assert.throws(() => vectorFromArray([missing, item], type), /Null in required field id/);
+      assert.throws(() => vectorFromArray([[item]], list(type)), /Null in required field id/);
+    }
+    const column = vectorFromArray([id, missing, { typeId: 0, value: '' }], type);
+    const dictionary = new DictionaryVector(vectorFromArray([0, null, 2], 'int8'), column);
+    const batch = recordBatchFromArrays({ column, dictionary });
+    for (const format of ['file', 'stream']) {
+      const result = tableFromIPC(tableToIPC(batch, format));
+      for (const v of result.batches[0].columns) {
+        assert.deepEqual(v.toArray(), [0, null, '']);
+        assert.deepEqual([...v.buffers[0]], [101, 0, 0]);
+      }
+    }
+  });
+
+  test(kind + ' preserves hidden slots when all alternatives are required', () => {
+    const inner = union(kind, [field('number', 'int32', false)], [33]);
+    const outer = union('sparseUnion', [field('inner', inner, false), field('flag', 'bool', false)], [7, 2]);
+    const active = { typeId: 7, value: { typeId: 33, value: 4 } };
+    const flag = { typeId: 2, value: false };
+    assert.throws(() => vectorFromArray([flag, { typeId: 7, value: { typeId: 33, value: null } }], outer),
+      /Null in required field number/);
+    const record = struct([field('choice', outer, false)]);
+    const pair = fixedSizeList(outer, 2, false);
+    const batch = recordBatchFromArrays({
+      record: vectorFromArray([null, { choice: flag }, { choice: active }], record),
+      pair: vectorFromArray([null, [active, flag], [flag, active]], pair),
+    });
+    assert.deepEqual(tableFromIPC(tableToIPC(batch)).toArray(), [
+      { record: null, pair: null },
+      { record: { choice: false }, pair: [4, false] },
+      { record: { choice: 4 }, pair: [false, 4] },
+    ]);
+  });
+
+  test(kind + ' accepts unused nulls in external buffers for required children', () => {
+    const type = union(kind, [field('id', 'int32', false), field('note', 'utf8', false)], [3, 7]);
+    const column = vectorFromBuffers(type, {
+      length: 2, typeIds: Uint8Array.of(3, 7),
+      ...(kind === 'denseUnion' && { valueOffsets: Int32Array.of(0, 1) }),
+      children: [vectorFromArray([4, null], 'int32'), vectorFromArray([null, 'ok'], 'utf8')],
+    });
+    const result = tableFromIPC(tableToIPC(recordBatchFromArrays({ column })));
+    assert.deepEqual(result.getChild('column').toArray(), [4, 'ok']);
+  });
+
   test(kind + ' fills hidden child slots without accepting untagged values', () => {
     const record = struct([field('choice', choice, false)]);
     const pair = fixedSizeList(choice, 2, false);

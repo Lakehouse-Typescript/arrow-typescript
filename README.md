@@ -1,6 +1,6 @@
 # Arrow TypeScript — Apache Arrow IPC files and streams
 
-Build typed columns and exchange Apache Arrow record batches in TypeScript and JavaScript. The library reads and writes Arrow IPC files and streams using Node.js built-ins.
+Build typed columns and exchange Apache Arrow record batches in TypeScript and JavaScript. Read and write Arrow IPC files and streams in Node.js or a browser.
 
 [`arrow-typescript` on npm](https://www.npmjs.com/package/arrow-typescript) · [Features](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs)
 
@@ -39,6 +39,7 @@ Use `restored.getChild('city')?.get(2)` to read `東京` directly from the colum
 
 ## Read larger datasets
 
+- [Use Zstandard in a browser or Worker](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md#use-zstandard-in-a-browser-or-worker) with a codec supplied by your app.
 - [Select columns](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md#read-selected-columns) to decode just the fields you need.
 - [Read byte ranges](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md#read-an-ipc-file-by-byte-range) to fetch part of an IPC file from storage.
 - [Stream record batches](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md#stream-record-batches) to process data as it arrives.

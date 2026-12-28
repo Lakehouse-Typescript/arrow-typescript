@@ -7,3 +7,4 @@
 - **[Read a byte range](GUIDE.md#read-an-ipc-file-by-byte-range)** Fetch part of an IPC file from storage.
 - **[Stream record batches](GUIDE.md#stream-record-batches)** Consume Arrow data one batch at a time.
 - **[Read Iceberg scans](GUIDE.md#read-iceberg-scans)** Use Iceberg scan results as columnar input.
+- **[Use Zstandard in a browser or Worker](GUIDE.md#use-zstandard-in-a-browser-or-worker)** Supply a codec per reader or writer.

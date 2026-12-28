@@ -186,5 +186,22 @@ export function tableFromRows(rows: readonly Row[], expected?: Schema): Table {
     const s = expected ?? schema([]);
     return new Table(s, [new RecordBatch(s, [], rows.length)]);
   }
-  return tableFromArrays(Object.fromEntries(names.map(name => [name, rows.map(row => property(row, name))])), expected);
+  // Reuse one scratch column for scalar data. Like Array.map, capture the
+  // length per column and check each row again after earlier getters run.
+  const values = new Array<unknown>(rows.length);
+  const columns = names.map((name, i) => {
+    const length = rows.length;
+    values.length = length;
+    let references = false;
+    for (let j = 0; j < length; j++) {
+      const value = j in rows ? property(rows[j], name) : null;
+      values[j] = value;
+      if (value !== null && typeof value === 'object') references = true;
+    }
+    // Later getters can mutate an earlier list, struct or byte buffer.
+    if (references) return [name, values.slice()] as const;
+    const vector = expected ? vectorFromArray(values, expected.fields[i]!.type) : vectorFromArray(values);
+    return [name, vector] as const;
+  });
+  return tableFromArrays(Object.fromEntries(columns), expected);
 }

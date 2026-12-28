@@ -103,7 +103,7 @@ function pairs(items: Pair[]) {
 }
 
 function encodeBatch(columns: readonly Vector[], rows: number, custom: Metadata, compression?: Compression,
-  dictionary?: { id: number; delta: boolean }) {
+  zstd?: IPCWriteOptions['zstd'], dictionary?: { id: number; delta: boolean }) {
   const nodes: Pair[] = [], buffers: Pair[] = [];
   const variadic: number[] = [];
   const chunks: Uint8Array[] = [];
@@ -113,7 +113,7 @@ function encodeBatch(columns: readonly Vector[], rows: number, custom: Metadata,
     nodes.push([vector.length, vector.nullCount]);
     if (isByteView(vector.type)) variadic.push(vector.buffers.length - 2);
     for (const buffer of vector.buffers) {
-      const bytes = compression ? compress(buffer, compression) : buffer;
+      const bytes = compression ? compress(buffer, compression, zstd) : buffer;
       buffers.push([size, bytes.length]);
       if (bytes.length) chunks.push(bytes);
       const padded = align(bytes.length);
@@ -134,18 +134,18 @@ function encodeBatch(columns: readonly Vector[], rows: number, custom: Metadata,
   return { header, chunks, size, dictionary: !!dictionary };
 }
 
-function* messages(batch: RecordBatch, writers: Dictionaries, compression?: Compression) {
+function* messages(batch: RecordBatch, writers: Dictionaries, compression?: Compression, zstd?: IPCWriteOptions['zstd']) {
   if (!writers.size) {
-    yield encodeBatch(batch.columns, batch.numRows, batch.metadata, compression);
+    yield encodeBatch(batch.columns, batch.numRows, batch.metadata, compression, zstd);
     return;
   }
   const columns = batch.columns.slice();
   for (const [id, writer] of writers) {
     const { indices, values, delta } = writer.encode(columns[id]!);
-    if (values) yield encodeBatch([values], values.length, {}, compression, { id, delta });
+    if (values) yield encodeBatch([values], values.length, {}, compression, zstd, { id, delta });
     columns[id] = indices;
   }
-  yield encodeBatch(columns, batch.numRows, batch.metadata, compression);
+  yield encodeBatch(columns, batch.numRows, batch.metadata, compression, zstd);
 }
 
 interface Block { offset: number; header: number; body: number }
@@ -164,7 +164,7 @@ function footer(s: Schema, writers: Dictionaries, dicts: Block[], records: Block
 }
 
 export function tableToIPC(table: Table | RecordBatch, format: 'stream' | 'file' = 'stream',
-  { compression, dictionaryColumns }: IPCWriteOptions = {}): Uint8Array {
+  { compression, dictionaryColumns, zstd }: IPCWriteOptions = {}): Uint8Array {
   if (format !== 'stream' && format !== 'file') throw new TypeError('Unknown IPC format');
   const chunks: Uint8Array[] = [];
   const blocks: Block[] = [], dicts: Block[] = [];
@@ -174,7 +174,7 @@ export function tableToIPC(table: Table | RecordBatch, format: 'stream' | 'file'
   const header = schemaFrame(table.schema, writers, compression);
   chunks.push(header);
   let offset = (format === 'file' ? 8 : 0) + header.length;
-  for (const batch of batches) for (const encoded of messages(batch, writers, compression)) {
+  for (const batch of batches) for (const encoded of messages(batch, writers, compression, zstd)) {
     chunks.push(encoded.header);
     for (const chunk of encoded.chunks) chunks.push(chunk);
     (encoded.dictionary ? dicts : blocks).push({ offset, header: encoded.header.length, body: encoded.size });
@@ -191,13 +191,13 @@ export function tableToIPC(table: Table | RecordBatch, format: 'stream' | 'file'
 }
 
 export async function* writeIPCStream(
-  schema: Schema, batches: Iterable<RecordBatch> | AsyncIterable<RecordBatch>, { compression, dictionaryColumns }: IPCWriteOptions = {},
+  schema: Schema, batches: Iterable<RecordBatch> | AsyncIterable<RecordBatch>, { compression, dictionaryColumns, zstd }: IPCWriteOptions = {},
 ): AsyncGenerator<Uint8Array> {
   const writers = dictionaryWriters(schema, dictionaryColumns);
   yield schemaFrame(schema, writers, compression);
   for await (const batch of batches) {
     if (!equal(schema, batch.schema)) throw new TypeError('Record batch schema mismatch');
-    for (const encoded of messages(batch, writers, compression)) {
+    for (const encoded of messages(batch, writers, compression, zstd)) {
       yield encoded.header;
       yield* encoded.chunks;
     }
@@ -213,7 +213,7 @@ export interface IPCMessage {
 
 /** One encoder per stream, retaining dictionary state between record batches. */
 export function createIPCMessageWriter(
-  schema: Schema, { compression, dictionaryColumns }: IPCWriteOptions = {},
+  schema: Schema, { compression, dictionaryColumns, zstd }: IPCWriteOptions = {},
 ) {
   const writers = dictionaryWriters(schema, dictionaryColumns);
   const header = schemaFrame(schema, writers, compression).subarray(8);
@@ -221,7 +221,7 @@ export function createIPCMessageWriter(
     schema: { header, body: new Uint8Array(0) } as IPCMessage,
     *write(batch: RecordBatch): Generator<IPCMessage, void, unknown> {
       if (!equal(schema, batch.schema)) throw new TypeError('Record batch schema mismatch');
-      for (const encoded of messages(batch, writers, compression)) {
+      for (const encoded of messages(batch, writers, compression, zstd)) {
         yield { header: encoded.header.subarray(8), body: join(encoded.chunks) };
       }
     },

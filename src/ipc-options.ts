@@ -2,8 +2,18 @@
 export const maxNestingDepth = 64;
 
 export type Compression = 'lz4' | 'zstd';
+
+/** Synchronous operations on individual Zstandard frames. */
+export interface ZstdCodec {
+  compress(data: Uint8Array): Uint8Array;
+  /** Limit output to the declared size and return exactly that many bytes. */
+  decompress(data: Uint8Array, decodedLength: number): Uint8Array;
+}
+
 export interface IPCWriteOptions {
   compression?: Compression;
+  /** Use this encoder for Zstandard buffers in this writer. */
+  zstd?: Pick<ZstdCodec, 'compress'>;
   /** Top-level UTF-8 fields to encode. Use [] for plain output. */
   dictionaryColumns?: readonly string[];
 }
@@ -17,11 +27,16 @@ export interface IPCReadLimits {
 }
 
 export interface IPCReadOptions extends IPCReadLimits {
+  /** Use this decoder for Zstandard buffers in this reader. */
+  zstd?: Pick<ZstdCodec, 'decompress'>;
   /** Top-level names in output order. An empty list retains just the row counts. */
   columns?: readonly string[];
 }
 
-export function readLimits(options: IPCReadOptions): Required<IPCReadLimits> & { columns: readonly string[] | undefined } {
+export function readLimits(options: IPCReadOptions): Required<IPCReadLimits> & {
+  columns: readonly string[] | undefined;
+  zstd: IPCReadOptions['zstd'];
+} {
   if (options.columns !== undefined && !Array.isArray(options.columns)) {
     throw new TypeError('Expected an array of column names');
   }
@@ -34,6 +49,7 @@ export function readLimits(options: IPCReadOptions): Required<IPCReadLimits> & {
   }
   return {
     columns,
+    zstd: options.zstd,
     maxMetadataBytes: limit(options.maxMetadataBytes, 64 * 1024 ** 2),
     maxBodyBytes: limit(options.maxBodyBytes, 2 ** 31),
     maxDecodedBytes: limit(options.maxDecodedBytes, 2 ** 31),

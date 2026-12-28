@@ -3,7 +3,7 @@ import { decodeUtf8, packBytes, Utf8Cache } from './utf8.js';
 import { appendBits, bit, countValid, setBit } from './bitmap.js';
 import { combineViews, isByteView, packViews, validateViews } from './byte-view.js';
 import { halfBits, halfNumber } from './float16.js';
-import { maskedValue, unionChildById, unionLayout } from './union.js';
+import { maskedUnionNull, maskedValue, unionChildById, unionLayout } from './union.js';
 import {
   equal, field, list, numericArrays, offsetWidth, physical, struct, validateType,
   type DataType, type NumericType, type TypedArray, type ValueOf,
@@ -96,15 +96,21 @@ function build(type: DataType, values: Values): Layout {
     const children = type.fields.map(f => dense || !length ? [] : Array<unknown>(length).fill(maskedValue(f.type)));
     for (let i = 0; i < length; i++) {
       const item = values[i];
-      if (!isRow(item) || typeof item.typeId !== 'number') throw new TypeError('Expected a tagged union value');
-      const pos = type.typeIds.indexOf(item.typeId);
+      if (!isRow(item)) throw new TypeError('Expected a tagged union value');
+      const typeId = item.typeId;
+      if (typeof typeId !== 'number') throw new TypeError('Expected a tagged union value');
+      const pos = type.typeIds.indexOf(typeId);
       if (pos < 0) throw new RangeError('Invalid union type id');
-      ids[i] = item.typeId;
+      const field = type.fields[pos]!;
+      const input = item.value;
+      if (input == null && !field.nullable) throw new TypeError('Null in required field ' + field.name);
+      const value = input === maskedUnionNull ? null : input;
+      ids[i] = typeId;
       const child = children[pos]!;
       if (offsets) {
         offsets[i] = child.length;
-        child.push(item.value);
-      } else child[i] = item.value;
+        child.push(value);
+      } else child[i] = value;
     }
     return { length, nullCount: 0, buffers: offsets ? [ids, bytesOf(offsets)] : [ids],
       children: children.map((column, i) => vectorFromArray(column, type.fields[i]!.type)) };
@@ -601,7 +607,7 @@ class Utf8Vector<T extends DataType> extends Vector<T> {
     const start = Number(this.offsets![i]), end = Number(this.offsets![i + 1]);
     const data = this.buffers[2]!;
     const length = end - start;
-    if (length >= 4 && length <= 64 && this.length >= 128 && this.#cache !== null) {
+    if (length >= 4 && length <= Utf8Cache.maxLength && this.length >= 128 && this.#cache !== null) {
       // Wait for a scan, then keep the cache only if at least one in eight
       // of the first 256 probes reuses a decoded string.
       if (++this.#reads === 8) this.#cache = new Utf8Cache();
