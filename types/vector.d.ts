@@ -21,6 +21,7 @@ export declare class Vector<T extends DataType = DataType> implements Iterable<V
     get children(): readonly Vector[];
     protected readonly numbers?: TypedArray;
     protected readonly offsets?: Int32Array | BigInt64Array;
+    private readonly listRange?;
     readonly type: T;
     readonly offset: number;
     readonly isSlice: boolean;
@@ -32,6 +33,11 @@ export declare class Vector<T extends DataType = DataType> implements Iterable<V
     unionEntry(index: number): {
         child: number;
         row: number;
+    };
+    /** A ListView's independent offset and size in its child vector. */
+    listViewRange(index: number): {
+        start: number;
+        size: number;
     };
     isValid(index: number): boolean;
     get(index: number): ValueOf<T> | null;
@@ -69,6 +75,8 @@ export interface VectorBuffers {
     /** For utf8View and binaryView, data contains 16-byte views indexing these payload buffers. */
     dataBuffers?: readonly Uint8Array[];
     valueOffsets?: ArrayBufferView;
+    /** ListView and LargeListView store one size beside each offset. */
+    valueSizes?: ArrayBufferView;
     typeIds?: Int8Array | Uint8Array;
     children?: readonly Vector[];
 }

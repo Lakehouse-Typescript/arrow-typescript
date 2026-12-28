@@ -1,6 +1,6 @@
 import { maxNestingDepth } from './ipc-options.js';
 import {
-  decimal, field, schema, timestamp, units, type DataType, type Field, type Metadata, type NumericType,
+  decimal, field, interval, intervalUnits, schema, timestamp, units, type DataType, type Field, type Metadata, type NumericType,
 } from './schema.js';
 
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -91,7 +91,7 @@ function integer(t: Meta): NumericType {
 }
 
 function decodeType(id: number, t: Meta, children: Field[]): DataType {
-  if (![12, 13, 14, 16, 17, 21].includes(id)) check(!children.length, 'unexpected child fields');
+  if (![12, 13, 14, 16, 17, 21, 22, 25, 26].includes(id)) check(!children.length, 'unexpected child fields');
   switch (id) {
     case 1: return 'null';
     case 2: return integer(t);
@@ -117,13 +117,22 @@ function decodeType(id: number, t: Meta, children: Field[]): DataType {
       if (id === 9) check(t.int(1, 32) === (unit === 's' || unit === 'ms' ? 32 : 64), 'time width');
       return { kind: id === 9 ? 'time' : 'duration', unit };
     }
-    case 12: case 16: case 17: case 21: {
+    case 11: {
+      const unit = intervalUnits[t.short(0)];
+      check(unit, 'interval unit');
+      return interval(unit);
+    }
+    case 12: case 16: case 17: case 21: case 25: case 26: {
       check(children.length === 1, 'list child count');
       const child = children[0]!;
       if (id === 16) return { kind: 'fixedSizeList', size: t.int(0), child };
       if (id === 17) return { kind: 'map', keysSorted: !!t.byte(0), child };
+      if (id === 25 || id === 26) return { kind: id === 25 ? 'listView' : 'largeListView', child };
       return { kind: id === 12 ? 'list' : 'largeList', child };
     }
+    case 22:
+      check(children.length === 2, 'run-end child count');
+      return { kind: 'runEndEncoded', fields: [children[0]!, children[1]!] };
     case 19: return 'largeBinary';
     case 20: return 'largeUtf8';
     case 23: return 'binaryView';
@@ -155,6 +164,9 @@ export function decodeSchema(header: Meta) {
     check(depth < maxNestingDepth, 'schema nesting limit');
     const children = t.tables(5).map(child => decodeField(child, depth + 1));
     const type = decodeType(t.byte(2), t.table(3), children);
+    if (typeof type === 'object' && type.kind === 'runEndEncoded') {
+      check(!dictionaries.has(type.fields[0]), 'dictionary-encoded run ends');
+    }
     const f = field(t.string(0), type, !!t.byte(1), t.metadata(6));
     if (t.slot(4)) {
       const dict = t.table(4);

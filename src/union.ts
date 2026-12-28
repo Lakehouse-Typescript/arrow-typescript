@@ -6,6 +6,7 @@ import type { Vector } from './vector.js';
 export const maskedUnionNull = Symbol('masked union null');
 
 export function maskedValue(type: DataType): unknown {
+  if (typeof type === 'object' && type.kind === 'runEndEncoded') return maskedValue(type.fields[1].type);
   if (typeof type !== 'object' || !('typeIds' in type)) return null;
   if (!type.fields.length) throw new TypeError('Cannot fill an empty union');
   // A null dictionary index also uses this path when expanded into a union.
@@ -17,7 +18,7 @@ export function containsUnion(type: DataType): boolean {
   if (typeof type !== 'object') return false;
   if ('typeIds' in type) return true;
   if ('child' in type) return containsUnion(type.child.type);
-  return type.kind === 'struct' && type.fields.some(f => containsUnion(f.type));
+  return 'fields' in type && type.fields.some(f => containsUnion(f.type));
 }
 
 // Arrow union tags are signed bytes in the range 0 to 127. A schema may

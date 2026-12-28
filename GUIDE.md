@@ -271,7 +271,12 @@ offsets through their regular and large variants.
 | Decimal32/64/128/256 | unscaled bigint with precision and scale in the schema |
 | Date32, Date64 | number of days, bigint milliseconds since epoch |
 | Time, Timestamp, Duration | number for Time32, bigint for 64-bit counts in the declared unit |
+| `interval('yearMonth')` | total months as a number |
+| `interval('dayTime')` | `{ days: number, milliseconds: number }` |
+| `interval('monthDayNano')` | `{ months: number, days: number, nanoseconds: bigint }` |
 | List, LargeList, FixedSizeList, Struct | nested arrays and plain objects |
+| ListView, LargeListView | arrays that can share child elements and appear in any order |
+| RunEndEncoded | the value of the run containing the requested row |
 | Map | ordered key-value pairs, preserving duplicate keys |
 | DenseUnion, SparseUnion | active child value, with physical tags available through `unionEntry` |
 
@@ -284,12 +289,50 @@ or a null such as `{ typeId: 7, value: null }`.
 
 Specify time and duration as `{ kind: 'time', unit: 'ms' }` or
 `{ kind: 'duration', unit: 'us' }`. Units are `s`, `ms`, `us` and `ns`.
+
+Use an explicit interval type to keep calendar components independent.
+Months, days and milliseconds use signed 32-bit integers. Nanoseconds use
+signed 64-bit integers. Each component keeps its own sign through IPC.
+
+```ts
+import { interval, vectorFromArray } from 'arrow-typescript';
+
+const offsets = vectorFromArray([
+  { months: 1, days: -2, nanoseconds: 500n },
+  null,
+], interval('monthDayNano'));
+console.log(offsets.get(0)?.nanoseconds); // 500n
+```
+
 Use `{ kind: 'fixedSizeBinary', byteWidth: 16 }` for fixed-width bytes.
 Use `struct([field('x', 'int32')])` for a nested record.
 Use `largeList('utf8')`, `fixedSizeList('float32', 3)`, and
 `mapType('utf8', 'int32')` for nested columns. Map input accepts a JavaScript
 Map or an array of key-value pairs. Large byte columns use `'largeUtf8'` and
 `'largeBinary'`.
+
+## List views and repeated values
+
+Use `listView('int32')` or `largeListView('int32')` to store a separate
+offset and size for each list. `vectorFromBuffers` accepts `valueOffsets`
+and `valueSizes` as two Int32Array or two BigInt64Array buffers, plus one
+child vector. `listViewRange(i)` returns the physical `{ start, size }`.
+Slices keep overlapping ranges shared when written to IPC.
+
+Use `runEndEncoded('int32', 'utf8')` to represent consecutive equal strings
+with one entry per run. Choose `int16`, `int32` or `int64` for the exclusive
+end positions. The `int16` layout holds up to 32,767 rows per batch.
+Arrow stores null runs in the values child and gives the parent a
+`nullCount` of zero. Use `get(i)` or `isValid(i)` for individual rows.
+
+```ts
+import { runEndEncoded, vectorFromArray } from 'arrow-typescript';
+
+const status = vectorFromArray(['open', 'open', null, 'done'], runEndEncoded('int32', 'utf8'));
+console.log(status.children[0].toArray()); // [2, 3, 4]
+console.log(status.get(1)); // open
+console.log(status.isValid(2)); // false
+```
 
 ## Development
 

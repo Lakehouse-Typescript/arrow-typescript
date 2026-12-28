@@ -13,6 +13,7 @@ schema = pa.schema([
     ("half", pa.float16()), ("wide", pa.large_string()), ("largeBytes", pa.large_binary()),
     ("children", pa.large_list(pa.uint8())), ("pair", pa.list_(pa.int32(), 2)),
     ("pairs", pa.map_(pa.string(), pa.int32())), ("small", pa.decimal32(9, 2)), ("medium", pa.decimal64(18, 0)),
+    ("offset", pa.month_day_nano_interval()),
 ], metadata={"owner": "test"})
 table = pa.Table.from_arrays([
     [2**64 - 1, 0, 42], ["東京🌲", None, ""], [False, None, True], [b"\xff\x00", None, b""],
@@ -22,6 +23,7 @@ table = pa.Table.from_arrays([
     [-1.25, None, 65504.0], ["🙂", None, ""], [bytes([0, 253]), None, b""],
     [[1, None, 255], None, []], [[None, 7], None, [1, 2]], [[("a", 1), ("a", None)], None, []],
     [Decimal("-1.23"), None, Decimal(0)], [Decimal("999999999999999999"), None, Decimal(-1)],
+    [(2, -8, 2**63 - 1), None, (-1, 4, -(2**63))],
 ], schema=schema)
 d1 = pa.DictionaryArray.from_arrays(pa.array([0, None, 1], pa.int8()), ["a", "b"])
 d2 = pa.DictionaryArray.from_arrays(pa.array([1, 2], pa.int8()), ["a", "b", "c"])
@@ -38,6 +40,16 @@ byte_views = pa.table({
     ]),
     "items": pa.array([[], ["inline", None], None, ["a long string value"]], pa.list_(pa.string_view())),
     "id": pa.array([10, 20, 30, 40], pa.int32()),
+})
+encoded = pa.table({
+    "views": pa.ListViewArray.from_arrays([2, 1, 0, 0], [2, 0, 3, 0], pa.array([12, None, 14, 15], pa.int32()),
+                                         mask=pa.array([False, True, False, False])),
+    "large": pa.array([["x"], None, [], ["z", None]], pa.large_list_view(pa.string())),
+    "runs16": pa.RunEndEncodedArray.from_arrays(pa.array([2, 3, 4], pa.int16()), ["x", None, "z"]),
+    "runs32": pa.RunEndEncodedArray.from_arrays(pa.array([2, 3, 4], pa.int32()),
+                                              pa.array([["a", None], [], None], pa.list_view(pa.string()))),
+    "runs64": pa.RunEndEncodedArray.from_arrays(pa.array([1, 3, 4], pa.int64()), [1, None, -3]),
+    "id": pa.array([1, 2, 3, 4], pa.int32()),
 })
 for fmt in ["file", "stream"]:
     open_reader = getattr(pa.ipc, "open_" + fmt)
@@ -56,6 +68,13 @@ for fmt in ["file", "stream"]:
         result.validate(full=True)
         assert result.equals(byte_views), result
     options = pa.ipc.IpcWriteOptions(compression="zstd")
+    with open_reader(str(root / ("ts.encoded." + fmt))) as reader:
+        result = reader.read_all()
+        result.validate(full=True)
+        assert result.schema == encoded.schema, result.schema
+        assert result.to_pylist() == encoded.to_pylist(), result
+    with open_writer(str(root / ("py.encoded." + fmt)), encoded.schema, options=options) as writer:
+        writer.write_table(encoded)
     with open_writer(str(root / ("py.bytes." + fmt)), byte_views.schema, options=options) as writer:
         writer.write_table(byte_views)
     with open_reader(str(root / ("ts.views." + fmt))) as reader:

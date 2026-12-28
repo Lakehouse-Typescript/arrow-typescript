@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  Table, RecordBatch, tableFromArrays, decimal, field, fixedSizeList, largeList, list, mapType, openIPCFileAsync,
-  schema, struct, tableFromIPC, tableFromRows, tableToIPC, timestamp, union, Vector, vectorFromArray, vectorFromBuffers,
+  Table, RecordBatch, tableFromArrays, decimal, field, fixedSizeList, interval, largeList, list, mapType, openIPCFileAsync,
+  largeListView, listView, runEndEncoded, schema, struct, tableFromIPC, tableFromRows, tableToIPC, timestamp, union,
+  Vector, vectorFromArray, vectorFromBuffers,
 } from 'arrow-typescript';
 
 const s = schema([
@@ -19,18 +20,21 @@ const s = schema([
   field('half', 'float16'), field('wide', 'largeUtf8'), field('largeBytes', 'largeBinary'),
   field('children', largeList('uint8')), field('pair', fixedSizeList('int32', 2)),
   field('pairs', mapType('utf8', 'int32')), field('small', decimal(9, 2, 32)), field('medium', decimal(18, 0, 64)),
+  field('offset', interval('monthDayNano')),
 ], { owner: 'test' });
 const rows = [
   { id: 18446744073709551615n, text: '東京🌲', ok: false, payload: Uint8Array.of(255, 0),
     tags: [1, null, -2], info: { x: 1.25 }, price: -12345678901234567890n, at: 1234567890123456789n,
     day: -2, token: Uint8Array.of(1, 2), elapsed: -100n, empty: null, half: -1.25, wide: '🙂', largeBytes: Uint8Array.of(0, 253),
-    children: [1, null, 255], pair: [null, 7], pairs: [['a', 1], ['a', null]], small: -123n, medium: 999999999999999999n },
+    children: [1, null, 255], pair: [null, 7], pairs: [['a', 1], ['a', null]], small: -123n, medium: 999999999999999999n,
+    offset: { months: 2, days: -8, nanoseconds: 9223372036854775807n } },
   { id: 0n, text: null, ok: null, payload: null, tags: null, info: null, price: null,
     at: null, day: null, token: null, elapsed: null, empty: null, half: null, wide: null, largeBytes: null, children: null,
-    pair: null, pairs: null, small: null, medium: null },
+    pair: null, pairs: null, small: null, medium: null, offset: null },
   { id: 42n, text: '', ok: true, payload: new Uint8Array(), tags: [], info: { x: null },
     price: 0n, at: -1n, day: 0, token: Uint8Array.of(0, 0), elapsed: 0n, empty: null, half: 65504, wide: '', largeBytes: new Uint8Array(),
-    children: [], pair: [1, 2], pairs: [], small: 0n, medium: -1n },
+    children: [], pair: [1, 2], pairs: [], small: 0n, medium: -1n,
+    offset: { months: -1, days: 4, nanoseconds: -9223372036854775808n } },
 ];
 const table = tableFromRows(rows.slice(0, 2), s).concat(tableFromRows(rows.slice(2), s));
 const choice = union('denseUnion', [field('i', 'int64'), field('s', 'utf8')], [5, 9]);
@@ -56,12 +60,22 @@ const byteViews = tableFromArrays({
   items: vectorFromArray([[], ['inline', null], null, ['a long string value']], list('utf8View')),
   id: Int32Array.of(10, 20, 30, 40),
 });
+const repeated = ['a', null];
+const encoded = tableFromArrays({
+  views: vectorFromArray([[14, 15], null, [12, null, 14], []], listView('int32')),
+  large: vectorFromArray([['x'], null, [], ['z', null]], largeListView('utf8')),
+  runs16: vectorFromArray(['x', 'x', null, 'z'], runEndEncoded('int16', 'utf8')),
+  runs32: vectorFromArray([repeated, repeated, [], null], runEndEncoded('int32', listView('utf8'))),
+  runs64: vectorFromArray([1n, null, null, -3n], runEndEncoded('int64', 'int64')),
+  id: Int32Array.of(1, 2, 3, 4),
+});
 const dir = mkdtempSync(join(tmpdir(), 'arrow-interop-'));
 try {
   for (const format of ['file', 'stream']) writeFileSync(join(dir, 'ts.' + format), tableToIPC(table, format));
   const dict = tableFromArrays({ label: ['a', null, 'b'] }).concat(tableFromArrays({ label: ['b', 'c'] }));
   for (const format of ['file', 'stream']) {
     writeFileSync(join(dir, 'ts.views.' + format), tableToIPC(views, format));
+    writeFileSync(join(dir, 'ts.encoded.' + format), tableToIPC(encoded, format, { compression: 'lz4' }));
     writeFileSync(join(dir, 'ts.bytes.' + format), tableToIPC(byteViews, format, { compression: 'lz4' }));
     writeFileSync(join(dir, 'ts.dict.' + format), tableToIPC(dict, format, { dictionaryColumns: ['label'], compression: 'lz4' }));
   }
@@ -92,6 +106,13 @@ try {
       assert.deepEqual(column.compact().children.map(c => c.toArray()), [[1n, null], ['a', 'b']]);
     }
     const bytes = readFileSync(join(dir, 'py.bytes.' + format));
+    const shared = readFileSync(join(dir, 'py.encoded.' + format));
+    const decodedRuns = tableFromIPC(shared);
+    assert.deepEqual(decodedRuns.schema, encoded.schema);
+    assert.deepEqual(decodedRuns.toArray(), encoded.toArray());
+    assert.deepEqual(tableFromIPC(shared, { columns: ['id'], maxDecodedBytes: 16 }).toArray(),
+      encoded.select(['id']).toArray());
+    assert.deepEqual(tableFromIPC(tableToIPC(decodedRuns.slice(1, 4), format)).toArray(), encoded.slice(1, 4).toArray());
     const decoded = tableFromIPC(bytes);
     assert.deepEqual(decoded.schema, byteViews.schema);
     assert.deepEqual(decoded.toArray(), byteViews.toArray());
@@ -115,7 +136,8 @@ try {
   }
   for (const [name, columns] of [
     ['py.bytes', ['items', 'data']], ['py.bytes', ['id']],
-    ['py', ['medium', 'tags', 'at', 'id']], ['nested', ['details']], ['nested', ['id']],
+    ['py.encoded', ['runs32', 'large', 'views']], ['py.encoded', ['id']],
+    ['py', ['medium', 'tags', 'at', 'id']], ['py', ['offset', 'id']], ['nested', ['details']], ['nested', ['id']],
     ['v4', ['pairs', 'choice']], ['v5', ['pairs']], ['dict', ['label']], ['py.lz4', ['repeated']], ['py.zstd', ['tiny']],
   ]) {
     const bytes = readFileSync(join(dir, name + '.file'));

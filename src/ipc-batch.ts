@@ -5,8 +5,10 @@ import { DictionaryVector } from './dictionary.js';
 import { decompress } from './compression.js';
 import type { Compression, readLimits } from './ipc-options.js';
 import { check, size, view, type decodeMessage, type decodeSchema, type Meta } from './ipc-metadata.js';
-import { equal, field, numericArrays, offsetWidth, physical, schema, type Field, type Schema } from './schema.js';
+import { equal, field, intervalWidths, numericArrays, offsetWidth, physical, schema, type Field, type Schema } from './schema.js';
 import { RecordBatch } from './table.js';
+import { isListView, listViewWidth, validateListView } from './list-view.js';
+import { checkRunLength, validateRuns } from './run-end.js';
 import { unionLayout } from './union.js';
 import { makeVector, type Vector, vectorFromArray } from './vector.js';
 
@@ -197,6 +199,19 @@ export class BatchReader {
       const children: Vector[] = [];
       if (type === 'null') {
         check(nullCount === length, 'null vector count');
+      } else if (typeof type === 'object' && type.kind === 'runEndEncoded') {
+        // There is no parent buffer. The children have one row per run,
+        // so check the physical count even when projection skips all data.
+        checkRunLength(type, length);
+        check(!nullCount && node < nodes.length, 'run-end parent or missing child');
+        const first = nodes.start + node * 16;
+        const count = readCount(header.data.getBigInt64(first, true));
+        check(count <= length && !!count === !!length && !header.data.getBigInt64(first + 8, true), 'run-end count or validity');
+        const ends = read(type.fields[0], count, skip);
+        const values = read(type.fields[1], count, skip);
+        if (skip) return;
+        validateRuns(type, length, ends!, values!);
+        children.push(ends!, values!);
       } else if (typeof type === 'object' && 'typeIds' in type) {
         check(!nullCount, 'union validity');
         // V4 includes a validity buffer descriptor before the type IDs.
@@ -238,6 +253,14 @@ export class BatchReader {
           }
           if (skip) return;
           return makeVector(type, { length, nullCount, buffers: data, children }, 0, !validateViews(data, length));
+        } else if (isListView(type)) {
+          const bytes = length * listViewWidth(type);
+          data.push(nextBuffer(bytes, skip), nextBuffer(bytes, skip));
+          const child = read(type.child, undefined, skip);
+          if (skip) return;
+          children.push(child!);
+          const packed = validateListView(type, data, length, child!.length);
+          return makeVector(type, { length, nullCount, buffers: data, children }, 0, !packed);
         } else if (offsetWidth(type)) {
           const width = offsetWidth(type);
           const offsets = nextBuffer(length ? width * (length + 1) : 0, skip);
@@ -279,6 +302,7 @@ export class BatchReader {
             const child = read(type.child, length * type.size, skip);
             if (child) children.push(child);
           } else if (type.kind === 'decimal') data.push(nextBuffer(length * type.bitWidth / 8, skip));
+          else if (type.kind === 'interval') data.push(nextBuffer(length * intervalWidths[type.unit], skip));
           else if (type.kind === 'fixedSizeBinary') data.push(nextBuffer(length * type.byteWidth, skip));
           else throw new TypeError('Unsupported Arrow buffer layout');
         }

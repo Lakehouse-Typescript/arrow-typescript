@@ -77,7 +77,8 @@ export class DictionaryVector<T extends DataType = DataType> extends DeferredVec
 
   override isValid(index: number): boolean {
     if (!this.indices.isValid(index)) return false;
-    return !this.dictionary.nullCount || this.dictionary.isValid(Number(this.codes[index]));
+    // Run-end encoding stores nulls in the values child, with a zero parent count.
+    return this.dictionary.isValid(Number(this.codes[index]));
   }
 
   override get(index: number): ValueOf<T> | null {

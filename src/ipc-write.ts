@@ -3,7 +3,7 @@ import { isByteView } from './byte-view.js';
 import { compress } from './compression.js';
 import { maxNestingDepth, type Compression, type IPCWriteOptions } from './ipc-options.js';
 import { byte, encode, int, long, references, short, string, structs, table } from './ipc-encode.js';
-import { equal, units, type DataType, type Field, type Metadata, type Schema } from './schema.js';
+import { equal, intervalUnits, units, type DataType, type Field, type Metadata, type Schema } from './schema.js';
 import { RecordBatch, Table } from './table.js';
 import type { Vector } from './vector.js';
 
@@ -50,8 +50,12 @@ function encodeType(type: DataType): [number, ReturnType<typeof table>] {
     case 'time': return [9, table(short(units.indexOf(type.unit)), int(['s', 'ms'].includes(type.unit) ? 32 : 64))];
     case 'timestamp':
       return [10, table(short(units.indexOf(type.unit)), type.timezone === undefined ? undefined : string(type.timezone))];
+    case 'interval': return [11, table(short(intervalUnits.indexOf(type.unit)))];
     case 'list': return [12, table()];
     case 'largeList': return [21, table()];
+    case 'runEndEncoded': return [22, table()];
+    case 'listView': return [25, table()];
+    case 'largeListView': return [26, table()];
     case 'fixedSizeList': return [16, table(int(type.size))];
     case 'map': return [17, table(byte(+type.keysSorted))];
     case 'struct': return [13, table()];

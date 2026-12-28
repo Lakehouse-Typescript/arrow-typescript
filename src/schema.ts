@@ -10,18 +10,27 @@ export type TypedArray = Int8Array | Uint8Array | Int16Array | Uint16Array | Int
 export type Primitive = NumericType | 'float16' | 'null' | 'bool' | 'date32' | 'date64'
   | 'utf8' | 'largeUtf8' | 'utf8View' | 'binary' | 'largeBinary' | 'binaryView';
 export type TimeUnit = 's' | 'ms' | 'us' | 'ns';
+// Ordered by the IntervalUnit enum in Arrow's Schema.fbs.
+export const intervalUnits = ['yearMonth', 'dayTime', 'monthDayNano'] as const;
+export type IntervalUnit = typeof intervalUnits[number];
+export const intervalWidths = { yearMonth: 4, dayTime: 8, monthDayNano: 16 } as const;
+export type RunEndType = 'int16' | 'int32' | 'int64';
 export type DataType = Primitive
   | { readonly kind: 'timestamp'; readonly unit: TimeUnit; readonly timezone?: string }
   | { readonly kind: 'time'; readonly unit: TimeUnit }
   | { readonly kind: 'duration'; readonly unit: TimeUnit }
+  | { readonly kind: 'interval'; readonly unit: IntervalUnit }
   | { readonly kind: 'decimal'; readonly precision: number; readonly scale: number; readonly bitWidth: 32 | 64 | 128 | 256 }
   | { readonly kind: 'fixedSizeBinary'; readonly byteWidth: number }
   | { readonly kind: 'list' | 'largeList'; readonly child: Field }
+  | { readonly kind: 'listView' | 'largeListView'; readonly child: Field }
+  | { readonly kind: 'runEndEncoded'; readonly fields: readonly [Field, Field] }
   | { readonly kind: 'fixedSizeList'; readonly child: Field; readonly size: number }
   | { readonly kind: 'map'; readonly child: Field; readonly keysSorted: boolean }
   | { readonly kind: 'denseUnion' | 'sparseUnion'; readonly fields: readonly Field[]; readonly typeIds: readonly number[] }
   | { readonly kind: 'struct'; readonly fields: readonly Field[] };
 
+type ChildValue = string | number | boolean | bigint | Uint8Array | readonly unknown[] | Record<string, unknown>;
 export type ValueOf<T extends DataType> =
   T extends 'null' ? null :
   T extends 'bool' ? boolean :
@@ -29,11 +38,15 @@ export type ValueOf<T extends DataType> =
   T extends 'binary' | 'largeBinary' | 'binaryView' | { kind: 'fixedSizeBinary' } ? Uint8Array :
   T extends 'int64' | 'uint64' | 'date64' | { kind: 'timestamp' | 'duration' | 'decimal' } ? bigint :
   T extends { kind: 'time'; unit: infer U } ? U extends 's' | 'ms' ? number : bigint :
+  T extends { kind: 'interval'; unit: infer U } ? U extends 'yearMonth' ? number :
+    U extends 'dayTime' ? { days: number; milliseconds: number } :
+    { months: number; days: number; nanoseconds: bigint } :
   T extends { kind: 'map' } ? readonly (readonly [unknown, unknown])[] :
-  T extends { kind: 'list' | 'largeList' | 'fixedSizeList'; child: Field<infer C> } ?
+  T extends { kind: 'list' | 'largeList' | 'fixedSizeList' | 'listView' | 'largeListView'; child: Field<infer C> } ?
     DataType extends C ? readonly unknown[] : readonly (ValueOf<C> | null)[] :
-  T extends { kind: 'denseUnion' | 'sparseUnion' } ?
-    string | number | boolean | bigint | Uint8Array | readonly unknown[] | Record<string, unknown> :
+  T extends { kind: 'runEndEncoded'; fields: readonly [Field, Field<infer C>] } ?
+    DataType extends C ? ChildValue : ValueOf<C> :
+  T extends { kind: 'denseUnion' | 'sparseUnion' } ? ChildValue :
   T extends { kind: 'struct' } ? Record<string, unknown> : number;
 
 export type Metadata = Readonly<Record<string, string>>;
@@ -87,6 +100,11 @@ export function timestamp<const U extends TimeUnit>(unit: U, timezone?: string):
   if (!units.includes(unit) || (timezone !== undefined && typeof timezone !== 'string')) throw new TypeError('Invalid timestamp');
   return { kind: 'timestamp', unit, ...(timezone === undefined ? {} : { timezone }) } as const;
 }
+export function interval<const U extends IntervalUnit>(unit: U) {
+  const type = { kind: 'interval', unit } as const;
+  validateType(type);
+  return type;
+}
 export function decimal(precision: number, scale = 0, bitWidth: 32 | 64 | 128 | 256 = 128) {
   const type = { kind: 'decimal', precision, scale, bitWidth } as const;
   validateType(type);
@@ -97,6 +115,17 @@ export function list<const T extends DataType>(type: T, nullable = true) {
 }
 export function largeList<const T extends DataType>(type: T, nullable = true) {
   return { kind: 'largeList', child: field('item', type, nullable) } as const;
+}
+export function listView<const T extends DataType>(type: T, nullable = true) {
+  return { kind: 'listView', child: field('item', type, nullable) } as const;
+}
+export function largeListView<const T extends DataType>(type: T, nullable = true) {
+  return { kind: 'largeListView', child: field('item', type, nullable) } as const;
+}
+export function runEndEncoded<const R extends RunEndType, const T extends DataType>(runEnds: R, values: T) {
+  const type = { kind: 'runEndEncoded', fields: [field('run_ends', runEnds, false), field('values', values)] } as const;
+  validateType(type);
+  return type;
 }
 export function fixedSizeList<const T extends DataType>(type: T, size: number, nullable = true) {
   const result = { kind: 'fixedSizeList', child: field('item', type, nullable), size } as const;
@@ -134,7 +163,17 @@ export function validateType(type: DataType): void {
       'utf8', 'binary', 'largeUtf8', 'largeBinary', 'utf8View', 'binaryView'].includes(type)) return;
   } else if (type) {
     switch (type.kind) {
-      case 'list': case 'largeList': validateField(type.child); return;
+      case 'list': case 'largeList': case 'listView': case 'largeListView': validateField(type.child); return;
+      case 'runEndEncoded': {
+        const [ends, values] = type.fields;
+        if (type.fields.length !== 2 || ends.name !== 'run_ends' || ends.nullable || values.name !== 'values' ||
+            (ends.type !== 'int16' && ends.type !== 'int32' && ends.type !== 'int64')) {
+          throw new TypeError('Invalid Arrow run-end fields');
+        }
+        validateField(ends);
+        validateField(values);
+        return;
+      }
       case 'fixedSizeList':
         if (!Number.isInteger(type.size) || type.size < 0 || type.size > 0x7fffffff) throw new RangeError('Invalid list size');
         validateField(type.child);
@@ -163,6 +202,9 @@ export function validateType(type: DataType): void {
           throw new RangeError('Invalid binary byte width');
         }
         return;
+      case 'interval':
+        if (!intervalUnits.includes(type.unit)) throw new TypeError('Invalid interval unit');
+        return;
       case 'timestamp': case 'time': case 'duration':
         if (type.kind === 'timestamp' && type.timezone !== undefined && typeof type.timezone !== 'string') throw new TypeError('Invalid timezone');
         if (!units.includes(type.unit)) throw new TypeError('Invalid time unit');
@@ -188,5 +230,6 @@ export function physical(type: DataType): NumericType | undefined {
     return Object.hasOwn(numericArrays, type) ? type as NumericType : undefined;
   }
   if (type.kind === 'time') return type.unit === 'ms' || type.unit === 's' ? 'int32' : 'int64';
+  if (type.kind === 'interval' && type.unit === 'yearMonth') return 'int32';
   if (type.kind === 'timestamp' || type.kind === 'duration') return 'int64';
 }

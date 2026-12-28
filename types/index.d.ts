@@ -1,4 +1,4 @@
-export { decimal, field, fixedSizeList, largeList, list, mapType, schema, struct, timestamp, union, type DataType, type Field, type Metadata, type NumericType, type Primitive, type Schema, type TimeUnit, type TypedArray, type ValueOf, } from './schema.js';
+export { decimal, field, fixedSizeList, interval, largeList, largeListView, list, listView, mapType, runEndEncoded, schema, struct, timestamp, union, type DataType, type Field, type IntervalUnit, type Metadata, type NumericType, type Primitive, type RunEndType, type Schema, type TimeUnit, type TypedArray, type ValueOf, } from './schema.js';
 export { Vector, vectorFromArray, vectorFromUtf8, vectorFromBuffers, type VectorBuffers, type Values } from './vector.js';
 export { RecordBatch, Table, recordBatchFromArrays, tableFromArrays, tableFromRows, type Columns, type Row, } from './table.js';
 export { openIPCFile, openIPCFileAsync, readIPCStream, tableFromIPC, type IPCFileInput, type RangeSource, type IPCFile, type AsyncIPCFile, type IPCRangeSource, type IPCReadRangeSource, type IPCFileReadOptions, } from './ipc-read.js';

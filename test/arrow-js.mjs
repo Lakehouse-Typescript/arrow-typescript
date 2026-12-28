@@ -3,11 +3,26 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import {
-  dictionaryFromArray, tableFromArrays, field, list, schema, struct, tableFromIPC, tableFromRows, tableToIPC, vectorFromArray,
+  dictionaryFromArray, tableFromArrays, field, interval, list, schema, struct, tableFromIPC, tableFromRows, tableToIPC, vectorFromArray,
 } from 'arrow-typescript';
 
 const arrow = await import(process.env.ARROW_JS ? pathToFileURL(process.env.ARROW_JS).href : 'apache-arrow');
 for (const format of ['file', 'stream']) {
+  test('Apache Arrow JS exchanges all three calendar intervals in a ' + format, () => {
+    const table = tableFromArrays({
+      months: vectorFromArray([15, null], interval('yearMonth')),
+      time: vectorFromArray([{ days: -2, milliseconds: 90000000 }, null], interval('dayTime')),
+      span: vectorFromArray([{ months: 4, days: -1, nanoseconds: -4294967297n }, null], interval('monthDayNano')),
+    });
+    const native = arrow.tableFromIPC(tableToIPC(table, format));
+    assert.deepEqual(native.getChild('months').get(0), Int32Array.of(1, 3));
+    assert.deepEqual(native.getChild('time').get(0), Int32Array.of(-2, 90000000));
+    assert.deepEqual(native.getChild('span').get(0), Int32Array.of(4, -1, -1, -2));
+    const result = tableFromIPC(arrow.tableToIPC(native, format));
+    assert.deepEqual(result.schema, table.schema);
+    assert.deepEqual(result.toArray(), table.toArray());
+  });
+
   test('Apache Arrow JS exchanges UTF-8 and binary views in a ' + format, () => {
     const text = ['short', null, '東京東京', '東京東京!', 'x'.repeat(256)];
     const binary = [Uint8Array.of(0, 255), new Uint8Array(), null, new Uint8Array(13).fill(255), new Uint8Array(12)];

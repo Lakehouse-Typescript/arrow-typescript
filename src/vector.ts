@@ -3,9 +3,11 @@ import { decodeUtf8, packBytes, Utf8Cache } from './utf8.js';
 import { appendBits, bit, countValid, setBit } from './bitmap.js';
 import { combineViews, isByteView, packViews, validateViews } from './byte-view.js';
 import { halfBits, halfNumber } from './float16.js';
+import { combineListViews, isListView, listViewBuffers, listViewRanges, listViewWidth, validateListView } from './list-view.js';
+import { buildRuns, combineRuns, runIndex, validateRuns } from './run-end.js';
 import { maskedUnionNull, maskedValue, unionChildById, unionLayout } from './union.js';
 import {
-  equal, field, list, numericArrays, offsetWidth, physical, struct, validateType,
+  equal, field, intervalWidths, list, numericArrays, offsetWidth, physical, struct, validateType,
   type DataType, type NumericType, type TypedArray, type ValueOf,
 } from './schema.js';
 
@@ -72,6 +74,12 @@ function numericValues(type: NumericType, values: Values): TypedArray {
   return data;
 }
 
+function intervalInt(value: unknown, name: string): number {
+  if (typeof value !== 'number') throw new TypeError('Expected number for interval ' + name);
+  if ((value | 0) !== value) throw new RangeError('Value out of range for interval ' + name);
+  return value;
+}
+
 function offsetsFor(lengths: readonly number[], width: number): Int32Array | BigInt64Array {
   const offsets = width === 8 ? new BigInt64Array(lengths.length + 1) : new Int32Array(lengths.length + 1);
   let total = 0;
@@ -88,6 +96,12 @@ function build(type: DataType, values: Values): Layout {
   if (type === 'null') {
     for (const v of values) if (v != null) throw new TypeError('Expected null');
     return { length, nullCount: length, buffers: [], children: [] };
+  }
+  if (typeof type === 'object' && type.kind === 'runEndEncoded') {
+    const { ends, runs } = buildRuns(type, values);
+    return { length, nullCount: 0, buffers: [], children: [
+      vectorFromArray(ends, type.fields[0].type), vectorFromArray(runs, type.fields[1].type),
+    ] };
   }
   if (typeof type === 'object' && 'typeIds' in type) {
     const ids = new Uint8Array(length);
@@ -155,7 +169,7 @@ function build(type: DataType, values: Values): Layout {
     buffers.push(bytesOf(offsets), data);
   } else if (typeof type === 'object') {
     switch (type.kind) {
-      case 'list': case 'largeList': case 'fixedSizeList': case 'map': {
+      case 'list': case 'largeList': case 'listView': case 'largeListView': case 'fixedSizeList': case 'map': {
         const items: unknown[] = [];
         const sizes: number[] = [];
         const entry = type.child.type;
@@ -185,7 +199,15 @@ function build(type: DataType, values: Values): Layout {
             }
           }
         }
-        if (type.kind !== 'fixedSizeList') buffers.push(bytesOf(offsetsFor(sizes, offsetWidth(type))));
+        if (isListView(type)) {
+          const output = listViewBuffers(listViewWidth(type), length);
+          let start = 0;
+          for (let i = 0; i < length; i++) {
+            output.set(i, start, sizes[i]!);
+            start += sizes[i]!;
+          }
+          buffers.push(output.offsets, output.sizes);
+        } else if (type.kind !== 'fixedSizeList') buffers.push(bytesOf(offsetsFor(sizes, offsetWidth(type))));
         children.push(vectorFromArray(items, type.child.type));
         break;
       }
@@ -201,6 +223,33 @@ function build(type: DataType, values: Values): Layout {
           children.push(vectorFromArray(column, f.type));
         }
         break;
+      case 'interval': {
+        // Year-month uses the int32 path above. The other layouts keep
+        // independent signed components, even when their signs differ.
+        const width = intervalWidths[type.unit];
+        const bytes = new Uint8Array(length * width);
+        const data = new DataView(bytes.buffer);
+        for (let i = 0; i < length; i++) {
+          const value = values[i];
+          if (value == null) continue;
+          if (!isRow(value)) throw new TypeError('Expected an interval object');
+          const pos = i * width;
+          const days = intervalInt(value.days, 'days');
+          if (type.unit === 'dayTime') {
+            data.setInt32(pos, days, true);
+            data.setInt32(pos + 4, intervalInt(value.milliseconds, 'milliseconds'), true);
+          } else {
+            const ns = value.nanoseconds;
+            if (typeof ns !== 'bigint') throw new TypeError('Expected bigint for interval nanoseconds');
+            if (BigInt.asIntN(64, ns) !== ns) throw new RangeError('Value out of range for interval nanoseconds');
+            data.setInt32(pos, intervalInt(value.months, 'months'), true);
+            data.setInt32(pos + 4, days, true);
+            data.setBigInt64(pos + 8, ns, true);
+          }
+        }
+        buffers.push(bytes);
+        break;
+      }
       case 'fixedSizeBinary': case 'decimal': {
         const width = type.kind === 'decimal' ? type.bitWidth / 8 : type.byteWidth;
         const bytes = new Uint8Array(length * width);
@@ -261,6 +310,7 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
   get children(): readonly Vector[] { return this.layout.children; }
   protected readonly numbers?: TypedArray;
   protected readonly offsets?: Int32Array | BigInt64Array;
+  private readonly listRange?: (index: number) => { start: number; size: number };
 
   readonly type: T;
   readonly offset: number;
@@ -283,6 +333,8 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
     } else if (type === 'float16') {
       const data = aligned(this.buffers[1]!, 2, offset + this.length);
       this.numbers = new Uint16Array(data.buffer, data.byteOffset, offset + this.length);
+    } else if (isListView(type)) {
+      this.listRange = listViewRanges(this.buffers, listViewWidth(type));
     } else if (offsetWidth(type)) {
       const width = offsetWidth(type);
       const count = offset + this.length + 1;
@@ -313,9 +365,20 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
     return { child, row };
   }
 
+  /** A ListView's independent offset and size in its child vector. */
+  listViewRange(index: number): { start: number; size: number } {
+    if (!Number.isInteger(index) || index < 0 || index >= this.length) throw new RangeError('Invalid list view row');
+    if (this.layout.deferred) return this.compact().listViewRange(index);
+    if (!this.listRange) throw new TypeError('Expected list view vector');
+    return this.listRange(this.offset + index);
+  }
+
   isValid(index: number): boolean {
-    return Number.isInteger(index) && index >= 0 && index < this.length && this.type !== 'null' &&
-      (!this.nullCount || bit(this.buffers[0]!, this.offset + index));
+    if (!Number.isInteger(index) || index < 0 || index >= this.length || this.type === 'null') return false;
+    if (typeof this.type === 'object' && this.type.kind === 'runEndEncoded') {
+      return this.children[1]!.isValid(runIndex(this.children[0]!, this.offset + index));
+    }
+    return !this.nullCount || bit(this.buffers[0]!, this.offset + index);
   }
 
   get(index: number): ValueOf<T> | null {
@@ -343,6 +406,13 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
   private value(i: number, tagged = false): unknown {
     const read = tagged ? Vector.inputValue : childValue;
     const type = this.type;
+    if (typeof type === 'object' && type.kind === 'runEndEncoded') {
+      return read(this.children[1]!, runIndex(this.children[0]!, i));
+    }
+    if (this.listRange) {
+      const { start, size } = this.listRange(i);
+      return Array.from({ length: size }, (_, j) => read(this.children[0]!, start + j));
+    }
     if (typeof type === 'object' && 'typeIds' in type) {
       const { child, row } = this.unionEntry(i - this.offset);
       const value = read(this.children[child]!, row);
@@ -409,6 +479,7 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
     if (this.numbers) return this.numbers.BYTES_PER_ELEMENT;
     if (typeof this.type === 'object') {
       if (this.type.kind === 'decimal') return this.type.bitWidth / 8;
+      if (this.type.kind === 'interval') return intervalWidths[this.type.unit];
       if (this.type.kind === 'fixedSizeBinary') return this.type.byteWidth;
     }
     throw new TypeError('Invalid fixed-width type');
@@ -427,6 +498,7 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
     if (parts.length === 1) return parts[0]!;
     if (parts.some(part => part.layout.deferred)) parts = parts.map(part => part.layout.deferred ? part.compact() : part);
     if (typeof type === 'object' && 'typeIds' in type) return combineUnions(type, parts, length);
+    if (typeof type === 'object' && type.kind === 'runEndEncoded') return rebaseRuns(type, parts, length);
     const buffers: Uint8Array[] = [], children: Vector[] = [];
     function bitmap(validity: boolean) {
       const bytes = new Uint8Array(Math.ceil(length / 8));
@@ -443,6 +515,8 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
       buffers.push(bitmap(false));
     } else if (isByteView(type)) {
       combineViews(buffers, parts, length);
+    } else if (isListView(type)) {
+      children.push(Vector.concat(type.child.type, combineListViews(type, buffers, parts, length)).compact());
     } else if (offsetWidth(type)) {
       const large = offsetWidth(type) === 8;
       const offsets = large ? new BigInt64Array(length + 1) : new Int32Array(length + 1);
@@ -493,13 +567,14 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
   private isPacked(): boolean {
     const { type, length, buffers } = this;
     if (type === 'null') return true;
+    if (typeof type === 'object' && type.kind === 'runEndEncoded') return true;
     if (typeof type === 'object' && 'typeIds' in type) {
       return buffers[0]!.length === length && (type.kind === 'sparseUnion' || buffers[1]!.length === length * 4);
     }
     if (!packedBitmap(buffers[0]!, this.nullCount ? length : 0)) return false;
     if (type === 'bool') return packedBitmap(buffers[1]!, length);
     // Non-contiguous byte views are marked as slices during validation.
-    if (isByteView(type)) return true;
+    if (isByteView(type) || isListView(type)) return true;
     if (this.offsets) {
       return buffers[1]!.length === this.offsets.byteLength && Number(this.offsets[0]) === 0 &&
         Number(this.offsets[length]) === (this.children[0]?.length ?? buffers[2]!.length);
@@ -512,6 +587,7 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
     if (!this.isSlice && !this.offset && this.isPacked()) return this;
     const { type, length, nullCount, offset } = this;
     if (typeof type === 'object' && 'typeIds' in type) return combineUnions(type, [this], length);
+    if (typeof type === 'object' && type.kind === 'runEndEncoded') return rebaseRuns(type, [this], length);
     const end = offset + length;
     const buffers: Uint8Array[] = [];
     const children: Vector[] = [];
@@ -520,6 +596,8 @@ export class Vector<T extends DataType = DataType> implements Iterable<ValueOf<T
       buffers.push(bitmapRange(this.buffers[1]!, offset, length));
     } else if (isByteView(type)) {
       combineViews(buffers, [this], length);
+    } else if (isListView(type)) {
+      children.push(Vector.concat(type.child.type, combineListViews(type, buffers, [this], length)).compact());
     } else if (this.offsets) {
       const first = Number(this.offsets[offset]), last = Number(this.offsets[end]);
       if (!first) {
@@ -583,6 +661,22 @@ class BooleanVector<T extends DataType> extends Vector<T> {
   }
 }
 
+class IntervalVector<T extends DataType> extends Vector<T> {
+  readonly #data = new DataView(this.buffers[1]!.buffer, this.buffers[1]!.byteOffset, this.buffers[1]!.byteLength);
+
+  override get(index: number): ValueOf<T> | null {
+    if (!this.isValid(index)) return null;
+    const i = this.offset + index;
+    if (typeof this.type === 'object' && this.type.kind === 'interval' && this.type.unit === 'dayTime') {
+      return { days: this.#data.getInt32(i * 8, true), milliseconds: this.#data.getInt32(i * 8 + 4, true) } as ValueOf<T>;
+    }
+    return {
+      months: this.#data.getInt32(i * 16, true), days: this.#data.getInt32(i * 16 + 4, true),
+      nanoseconds: this.#data.getBigInt64(i * 16 + 8, true),
+    } as ValueOf<T>;
+  }
+}
+
 class ByteViewVector<T extends DataType> extends Vector<T> {
   readonly #fields = new DataView(this.buffers[1]!.buffer, this.buffers[1]!.byteOffset, this.buffers[1]!.byteLength);
 
@@ -625,9 +719,18 @@ export function makeVector<T extends DataType>(type: T, layout: Layout, offset =
     return new Ctor(type, layout, offset, isSlice);
   }
   if (type === 'utf8' || type === 'largeUtf8') return new Utf8Vector(type, layout, offset, isSlice);
+  if (typeof type === 'object' && type.kind === 'interval') return new IntervalVector(type, layout, offset, isSlice);
   if (isByteView(type)) return new ByteViewVector(type, layout, offset, isSlice);
   if (type === 'bool') return new BooleanVector(type, layout, offset, isSlice);
   return new Vector(type, layout, offset, isSlice);
+}
+
+function rebaseRuns<T extends DataType>(type: T, parts: readonly Vector<T>[], length: number): Vector<T> {
+  if (typeof type !== 'object' || type.kind !== 'runEndEncoded') throw new TypeError('Expected run-end encoding');
+  const { ends, runs } = combineRuns(type, parts, length);
+  return makeVector(type, { length, nullCount: 0, buffers: [], children: [
+    vectorFromArray(ends, type.fields[0].type), Vector.concat(type.fields[1].type, runs).compact(),
+  ] });
 }
 
 // Rebase child offsets while retaining each selected value's original type id.
@@ -723,6 +826,8 @@ export interface VectorBuffers {
   /** For utf8View and binaryView, data contains 16-byte views indexing these payload buffers. */
   dataBuffers?: readonly Uint8Array[];
   valueOffsets?: ArrayBufferView;
+  /** ListView and LargeListView store one size beside each offset. */
+  valueSizes?: ArrayBufferView;
   typeIds?: Int8Array | Uint8Array;
   children?: readonly Vector[];
 }
@@ -730,7 +835,8 @@ export interface VectorBuffers {
 /** Wrap an existing Arrow column without converting values through JS rows. */
 export function vectorFromBuffers<const T extends DataType>(type: T, input: VectorBuffers): Vector<T> {
   validateType(type);
-  const { length, nullBitmap, data, dataBuffers, valueOffsets, typeIds, children = [] } = input;
+  const { length, nullBitmap, data, dataBuffers, valueOffsets, valueSizes, typeIds, children = [] } = input;
+  if (valueSizes !== undefined && !isListView(type)) throw new TypeError('Expected a list view vector');
   if (dataBuffers !== undefined && !isByteView(type)) throw new TypeError('Expected a byte view vector');
   if (!Number.isInteger(length) || length < 0 || length > 0x7fffffff) throw new RangeError('Invalid vector length');
   if (nullBitmap && nullBitmap.byteLength < Math.ceil(length / 8)) throw new RangeError('Short validity bitmap');
@@ -741,7 +847,9 @@ export function vectorFromBuffers<const T extends DataType>(type: T, input: Vect
     if (!bytes || bytes.byteLength < minimum) throw new RangeError('Missing or short Arrow buffer');
     buffers.push(bytesOf(bytes));
   }
-  if (typeof type === 'object' && 'typeIds' in type) {
+  if (typeof type === 'object' && type.kind === 'runEndEncoded') {
+    if (nullBitmap || data || valueOffsets) throw new TypeError('Run-end vectors use only child arrays');
+  } else if (typeof type === 'object' && 'typeIds' in type) {
     if (nullCount || nullBitmap) throw new TypeError('Union validity belongs to its children');
     add(typeIds, length);
     if (type.kind === 'denseUnion') add(valueOffsets, length * 4);
@@ -753,7 +861,10 @@ export function vectorFromBuffers<const T extends DataType>(type: T, input: Vect
     if (numeric) add(data, length * numericArrays[numeric].BYTES_PER_ELEMENT);
     else if (type === 'bool') add(data, Math.ceil(length / 8));
     else if (type === 'float16') add(data, 2 * length);
-    else if (isByteView(type)) {
+    else if (isListView(type)) {
+      add(valueOffsets, length * listViewWidth(type));
+      add(valueSizes, length * listViewWidth(type));
+    } else if (isByteView(type)) {
       add(data, 16 * length);
       for (const bytes of dataBuffers ?? []) {
         if (!(bytes instanceof Uint8Array)) throw new TypeError('Expected Uint8Array view payload');
@@ -761,6 +872,7 @@ export function vectorFromBuffers<const T extends DataType>(type: T, input: Vect
       }
     } else if (typeof type === 'string') add(data, 0);
     else if (type.kind === 'fixedSizeBinary') add(data, length * type.byteWidth);
+    else if (type.kind === 'interval') add(data, length * intervalWidths[type.unit]);
     else if (type.kind === 'decimal') add(data, length * (type.bitWidth / 8));
   }
   const fields = typeof type === 'object' ? ('fields' in type ? type.fields : 'child' in type ? [type.child] : []) : [];
@@ -768,6 +880,7 @@ export function vectorFromBuffers<const T extends DataType>(type: T, input: Vect
     throw new TypeError('Arrow child type mismatch');
   }
   if (typeof type === 'object') {
+    if (type.kind === 'runEndEncoded') validateRuns(type, length, children[0]!, children[1]!);
     if ((type.kind === 'struct' || type.kind === 'sparseUnion') && children.some(c => c.length !== length)) {
       throw new RangeError('Arrow child length mismatch');
     }
@@ -786,7 +899,8 @@ export function vectorFromBuffers<const T extends DataType>(type: T, input: Vect
       }
     }
   }
-  const rebase = isByteView(type) && !validateViews(buffers, length);
+  const rebase = isListView(type) ? !validateListView(type, buffers, length, children[0]!.length) :
+    isByteView(type) && !validateViews(buffers, length);
   const result = makeVector(type, { length, nullCount, buffers, children }, 0, rebase);
   if (offsetWidth(type)) {
     const limit = children[0]?.length ?? data!.byteLength;
