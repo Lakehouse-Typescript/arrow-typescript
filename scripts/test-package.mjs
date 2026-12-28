@@ -16,7 +16,7 @@ function npm(cwd, ...args) {
 try {
   mkdirSync(project);
   mkdirSync(consumer);
-  for (const entry of ['package.json', 'package-lock.json', 'src', 'scripts', 'types', 'test', 'LICENSE', 'README.md']) {
+  for (const entry of ['package.json', 'package-lock.json', 'src', 'scripts', 'types', 'test', 'LICENSE', 'README.md', 'FEATURES.md', 'GUIDE.md']) {
     cpSync(entry, join(project, entry), { recursive: true });
   }
   const lock = JSON.parse(readFileSync(join(project, 'package-lock.json')));
@@ -25,7 +25,8 @@ try {
   assert.ok(!existsSync(join(project, 'node_modules')));
   console.log(npm(project, 'test').split('\n').slice(-8).join('\n'));
   const result = JSON.parse(npm(project, 'pack', '--json'))[0];
-  assert.ok(result.files.every(f => /^(dist\/.*\.(js|d\.ts)|package\.json|README\.md|LICENSE)$/.test(f.path)));
+  assert.ok(result.files.every(f => /^(dist\/.*\.(js|d\.ts)|package\.json|README\.md|FEATURES\.md|GUIDE\.md|LICENSE)$/.test(f.path)));
+  for (const name of ['README.md', 'FEATURES.md', 'GUIDE.md']) assert.ok(result.files.some(f => f.path === name), name);
   writeFileSync(join(consumer, 'package.json'), '{"private":true,"type":"module"}');
   npm(consumer, 'install', '--ignore-scripts', '--no-audit', '--no-fund', join(project, result.filename));
   const installed = join(consumer, 'node_modules', 'arrow-typescript');

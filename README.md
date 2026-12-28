@@ -2,11 +2,9 @@
 
 Build typed columns and exchange Apache Arrow record batches in TypeScript and JavaScript. Read and write Arrow IPC files and streams in Node.js or a browser.
 
-[`arrow-typescript` on npm](https://www.npmjs.com/package/arrow-typescript) · [Features](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs)
+Node.js 22.15+ · [`arrow-typescript` on npm](https://www.npmjs.com/package/arrow-typescript) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
 ## Quick start
-
-Use Node.js 22.15+ and install the package.
 
 ```sh
 npm install arrow-typescript
@@ -45,5 +43,3 @@ Use `restored.getChild('city')?.get(2)` to read `東京` directly from the colum
 - [Stream record batches](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md#stream-record-batches) to process data as it arrives.
 
 [Column and IPC guide](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md) · [Iceberg scans](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md#read-iceberg-scans) · [Development](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md#development)
-
-[Apache 2.0](LICENSE)
