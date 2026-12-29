@@ -38,6 +38,60 @@ console.log(readings.getChild('price')?.get(0)); // 1299n represents 12.99
   their views. Binary values are byte views. Copy a view with `new Uint8Array(view)`
   when you need separate ownership.
 
+## Exchange geometry columns
+
+The `arrow-typescript/geo` entry point implements the
+[GeoArrow storage format](https://geoarrow.org/format.html) and
+[extension metadata](https://geoarrow.org/extension-types.html).
+Use native coordinates for points, lines, polygons and their three multi
+forms. The default `wkb` encoding supports mixed shapes and recursive
+geometry collections. Each field records its encoding and coordinate system.
+
+```ts
+import { field } from 'arrow-typescript';
+import { geometryRows, geometryTable, transcode } from 'arrow-typescript/geo';
+
+const track = geometryTable([{
+  vehicle: 42n,
+  geometry: { type: 'LineString', coordinates: [[1, 2, 0], [2, 3, 8]] },
+}], {
+  encoding: 'linestring',
+  dimensions: 'XYM',
+  fields: [field('vehicle', 'int64', false)],
+});
+
+const binary = transcode(track, { encoding: 'wkb' });
+console.log(geometryRows(binary)[0]?.geometry);
+```
+
+Choose `XY`, `XYZ`, `XYM` or `XYZM` for native coordinates. The default
+`separated` layout stores a float64 vector per axis. The `interleaved`
+layout stores a fixed-size list per point. For three ordinates, set
+`dimensions: 'XYM'` to treat the last value as a measure. A null geometry
+is a missing value. An empty point has `coordinates: []` in a row and a
+tuple of NaNs in Arrow.
+
+Use `geometryInfo(table, column)` to inspect a field or `iterGeometryRows`
+to read one row at a time. Choose a column by name when the table contains
+multiple geometry fields. `transcode` converts just that column, preserving
+attribute vectors, batch boundaries and metadata. Treat shared buffers as
+immutable while both tables are in use.
+
+For a custom schema, build a field with `geometryField('shape', options)`
+and get its description with `inspectGeometryField`. Pass the description
+to `encodeGeometry` or `decodeGeometry` for individual values.
+`encodeWKB` and `decodeWKB` handle both ISO WKB byte orders.
+`inspectGeometry` reports the dimensions and whether a shape is empty.
+
+Use a PROJJSON object for `metadata.crs`, or a string with `crs_type` set to
+`authority_code`, `wkt2:2019` or `srid`. An omitted CRS represents an
+unknown system. A top-level GEOS SRID supplies the field metadata when the
+CRS is unspecified. For GeoParquet files, import `toGeoParquet` and
+`fromGeoParquet` from `parquet-typescript/arrow` alongside these helpers.
+
+Run `npm run bench:geo -- 20000` to compare converting a point column to
+WKB with materializing the whole table. Both paths check the recovered rows.
+
 ## Read and write UTF-8 and binary views
 
 Use `'utf8View'` (PyArrow `string_view`) or `'binaryView'` for Arrow view

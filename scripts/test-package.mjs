@@ -20,9 +20,12 @@ try {
     cpSync(entry, join(project, entry), { recursive: true });
   }
   const lock = JSON.parse(readFileSync(join(project, 'package-lock.json')));
-  assert.deepEqual(Object.keys(lock.packages), ['']);
-  npm(project, 'ci', '--no-audit', '--no-fund');
-  assert.ok(!existsSync(join(project, 'node_modules')));
+  for (const [name, pkg] of Object.entries(lock.packages)) {
+    if (name) assert.equal(pkg.dev, true, name);
+  }
+  npm(project, 'ci', '--omit=dev', '--no-audit', '--no-fund');
+  const runtime = JSON.parse(npm(project, 'ls', '--omit=dev', '--json'));
+  assert.deepEqual(Object.keys(runtime.dependencies ?? {}), []);
   console.log(npm(project, 'test').split('\n').slice(-8).join('\n'));
   const result = JSON.parse(npm(project, 'pack', '--json'))[0];
   assert.ok(result.files.every(f => /^(dist\/.*\.(js|d\.ts)|package\.json|README\.md|FEATURES\.md|GUIDE\.md|LICENSE)$/.test(f.path)));
@@ -31,12 +34,14 @@ try {
   npm(consumer, 'install', '--ignore-scripts', '--no-audit', '--no-fund', join(project, result.filename));
   const installed = join(consumer, 'node_modules', 'arrow-typescript');
   const manifest = JSON.parse(readFileSync(join(installed, 'package.json')));
-  for (const name of ['dependencies', 'peerDependencies', 'devDependencies', 'optionalDependencies', 'bundledDependencies']) {
+  for (const name of ['dependencies', 'peerDependencies', 'optionalDependencies', 'bundledDependencies']) {
     assert.deepEqual(Object.keys(manifest[name] ?? {}), []);
   }
   const tree = JSON.parse(readFileSync(join(consumer, 'package-lock.json')));
   assert.deepEqual(Object.keys(tree.packages), ['', 'node_modules/arrow-typescript']);
-  for (const target of Object.values(manifest.exports['.'])) assert.ok(existsSync(join(installed, target)));
+  for (const entry of ['.', './geo']) {
+    for (const target of Object.values(manifest.exports[entry])) assert.ok(existsSync(join(installed, target)));
+  }
   const readme = readFileSync(join(installed, 'README.md'), 'utf8');
   const examples = [...readme.matchAll(/```ts\n([\s\S]*?)```/g)];
   assert.ok(examples.length);

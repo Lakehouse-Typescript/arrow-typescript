@@ -3,6 +3,7 @@
 [Quick start](README.md#quick-start) · [Project overview](README.md)
 
 - **[Build typed columns](GUIDE.md#build-and-access-columns)** Create vectors and combine them into record batches.
+- **[Exchange geometry columns](GUIDE.md#exchange-geometry-columns)** Carry native GeoArrow coordinates, ISO WKB and coordinate metadata in Arrow IPC.
 - **[Read selected columns](GUIDE.md#read-selected-columns)** Project the fields your query needs.
 - **[Read a byte range](GUIDE.md#read-an-ipc-file-by-byte-range)** Fetch part of an IPC file from storage.
 - **[Stream record batches](GUIDE.md#stream-record-batches)** Consume Arrow data one batch at a time.

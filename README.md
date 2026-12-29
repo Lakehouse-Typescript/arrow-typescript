@@ -35,6 +35,30 @@ console.log(restored.slice(1).toArray());
 
 `slice(1)` skips the first row, leaving IDs `2n` and `3n`. If you just want the city in the last row, `restored.getChild('city')?.get(2)` reads `東京` directly from the column.
 
+## Exchange geometry columns
+
+Use `arrow-typescript/geo` for [GeoArrow extension types](GUIDE.md#exchange-geometry-columns).
+A native point column carries its coordinate system through Arrow IPC. The
+second station has an empty point and the third has a missing observation.
+
+```ts
+import { tableFromIPC, tableToIPC } from 'arrow-typescript';
+import { geometryInfo, geometryRows, geometryTable } from 'arrow-typescript/geo';
+
+const readings = geometryTable([
+  { id: 9007199254740993n, geometry: { type: 'Point', coordinates: [13.405, 52.52] } },
+  { id: 9007199254740994n, geometry: { type: 'Point', coordinates: [] } },
+  { id: 9007199254740995n, geometry: null },
+], {
+  encoding: 'point',
+  metadata: { crs: 'OGC:CRS84', crs_type: 'authority_code' },
+});
+
+const received = tableFromIPC(tableToIPC(readings, 'stream'));
+console.log(geometryInfo(received).metadata.crs); // OGC:CRS84
+console.log(geometryRows(received)[0]?.id); // 9007199254740993n
+```
+
 ## Read larger datasets
 
 - [Use Zstandard in a browser or Worker](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md#use-zstandard-in-a-browser-or-worker) with a codec supplied by your app.

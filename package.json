@@ -17,7 +17,8 @@
     "arrow",
     "columnar",
     "ipc",
-    "record-batch"
+    "record-batch",
+    "geoarrow"
   ],
   "type": "module",
   "sideEffects": false,
@@ -30,6 +31,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./geo": {
+      "types": "./dist/geo/index.d.ts",
+      "default": "./dist/geo/index.js"
     },
     "./package.json": "./package.json"
   },
@@ -48,6 +53,7 @@
     "test:arrow-js": "npm run build && node --test test/arrow-js.mjs",
     "types:check": "node scripts/types.mjs",
     "types:update": "node scripts/types.mjs --write",
+    "bench:geo": "npm run build && node benchmarks/geometry.mjs",
     "bench:lz4": "npm run build && node benchmarks/lz4.mjs",
     "bench:projection": "npm run build && node benchmarks/projection.mjs",
     "bench:ranges": "npm run build && node benchmarks/ranges.mjs",
