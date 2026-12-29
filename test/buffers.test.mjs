@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DictionaryVector, field, inspectIPCBatches, list, mapType, recordBatchFromArrays,
+  DictionaryVector, field, inspectIPCBatches, list, mapType, recordBatchFromArrays, struct,
   tableFromIPC, tableToIPC, union, vectorFromArray, vectorFromBuffers,
 } from '../dist/index.js';
 
@@ -23,6 +23,29 @@ test('raw vectors share buffers and validate physical layouts', () => {
   assert.throws(() => vectorFromBuffers(type, {
     length: 1, typeIds: Uint8Array.of(7), valueOffsets: Int32Array.of(3), children: [numbers],
   }), /union offset/);
+});
+
+test('builders can reuse a child array while vectors retain their validated children and borrowed bytes', () => {
+  const data = Int32Array.of(27, 28);
+  const ids = vectorFromArray(data);
+  const children = [ids];
+  const objects = vectorFromBuffers(struct([field('id', 'int32')]), { length: 2, children });
+  const tags = vectorFromBuffers(union('sparseUnion', [field('id', 'int32')]), {
+    length: 2, typeIds: Uint8Array.of(0, 0), children,
+  });
+  const batch = recordBatchFromArrays({ objects, tags });
+  children[0] = vectorFromArray(Float32Array.of(3, 4));
+  const expected = [{ objects: { id: 27 }, tags: 27 }, { objects: { id: 28 }, tags: 28 }];
+  assert.deepEqual(batch.toArray(), expected);
+  children.length = 0;
+  for (const column of [objects, tags]) {
+    assert.equal(column.children[0], ids);
+    assert.equal(column.children[0].buffers[1].buffer, data.buffer);
+  }
+  for (const format of ['file', 'stream']) {
+    assert.deepEqual(tableFromIPC(tableToIPC(batch, format)).toArray(), expected);
+    assert.deepEqual(tableFromIPC(tableToIPC(batch.slice(1), format)).toArray(), expected.slice(1));
+  }
 });
 
 test('nullable slices count only the source range, including unaligned nested slices', () => {

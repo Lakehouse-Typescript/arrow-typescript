@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createIPCMessageReader, createIPCMessageWriter, dictionaryFromArray,
-  field, recordBatchFromArrays, tableFromIPC, tableToIPC, union, vectorFromArray,
+  field, recordBatchFromArrays, tableFromIPC, tableToIPC, union, vectorFromArray, vectorFromUtf8,
 } from '../dist/index.js';
 
 test('transport messages retain dictionary deltas, schema and body limits', () => {
@@ -23,6 +23,65 @@ test('transport messages retain dictionary deltas, schema and body limits', () =
     assert.throws(() => createIPCMessageReader({ maxBodyBytes: 0 }).read(data.header, data.body), /body limit/);
   }
   assert.throws(() => createIPCMessageReader({ maxMetadataBytes: 1 }).read(header, body), /metadata limit/);
+});
+
+function transport(batch, options) {
+  const writer = createIPCMessageWriter(batch.schema, options);
+  const reader = createIPCMessageReader();
+  const receive = ({ header, body }) => reader.read(header, body);
+  receive(writer.schema);
+  const exchange = input => {
+    const messages = [...writer.write(input)];
+    assert.deepEqual(messages.map(receive).at(-1).toArray(), input.toArray());
+    return messages.length;
+  };
+  return { writer, receive, exchange };
+}
+
+test('framed dictionaries retry both initial and incremental batches after a label fails to encode', () => {
+  const invalid = vectorFromUtf8({ data: Uint8Array.of(97, 255, 98), valueOffsets: Int32Array.of(0, 1, 2, 3) });
+  const batch = name => recordBatchFromArrays({ name });
+  const valid = batch(['a', 'b', 'a', null]);
+  for (const initial of [true, false]) {
+    const { writer, exchange } = transport(valid, { dictionaryColumns: ['name'] });
+    if (!initial) exchange(batch(['old']));
+    assert.throws(() => [...writer.write(batch(invalid))], TypeError);
+    assert.equal(exchange(valid), 2);
+    assert.equal(exchange(batch(['a'])), 1);
+  }
+});
+
+test('a late compression failure leaves all dictionary messages available for retry', () => {
+  const batch = recordBatchFromArrays({
+    city: ['Berlin'], country: ['Germany'], payload: ['a payload long enough to compress'],
+  });
+  let fail = true;
+  const zstd = { compress(bytes) {
+    if (fail) throw new Error('codec unavailable');
+    return bytes;
+  } };
+  const { writer, exchange } = transport(batch, { compression: 'zstd', zstd, dictionaryColumns: ['city', 'country'] });
+  assert.throws(() => writer.write(batch).next(), /codec unavailable/);
+  fail = false;
+  assert.equal(exchange(batch), 3);
+  assert.equal(exchange(batch), 1);
+});
+
+test('partial delivery keeps yielded dictionaries and guards stale interleaved updates', () => {
+  const batch = (city, country) => recordBatchFromArrays({ city: [city], country: [country] });
+  const first = batch('Berlin', 'Germany');
+  const { writer, receive, exchange } = transport(first, { dictionaryColumns: ['city', 'country'] });
+  for (const message of writer.write(first)) {
+    receive(message);
+    break;
+  }
+  assert.equal(exchange(first), 2);
+  const pending = writer.write(batch('Paris', 'France'));
+  receive(pending.next().value);
+  assert.equal(exchange(batch('Warsaw', 'Poland')), 3);
+  assert.throws(() => pending.next(), /interleaved/i);
+  assert.equal(exchange(batch('Paris', 'France')), 2);
+  assert.equal(exchange(first), 1);
 });
 
 for (const kind of ['denseUnion', 'sparseUnion']) {

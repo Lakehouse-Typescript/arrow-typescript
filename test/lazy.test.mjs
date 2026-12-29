@@ -64,6 +64,36 @@ test('dictionary lookups compare binary contents across slices and IPC', () => {
   }
 });
 
+test('dictionary filters decode only distinct visible codes on sparse and dense slices', () => {
+  for (const length of [4, 10000]) {
+    const data = new Uint8Array(length).fill(97);
+    data[0] = 255;
+    data[length - 1] = 98;
+    const dictionary = vectorFromUtf8({ data, valueOffsets: Int32Array.from({ length: length + 1 }, (_, i) => i) });
+    const source = new DictionaryVector(vectorFromArray([0, 1, null, length - 1, 1, 0], 'int32'), dictionary);
+    const slice = source.slice(1, -1);
+    const visited = [];
+    const get = dictionary.get.bind(dictionary);
+    dictionary.get = index => { visited.push(index); return get(index); };
+    assert.deepEqual([...slice.indicesOf('a')], [0, 3]);
+    assert.deepEqual(visited, [1, length - 1]);
+    assert.deepEqual([...slice.indicesOf(null)], [1]);
+    assert.deepEqual([...slice.indicesOf('b')], [2]);
+    assert.deepEqual([...source.slice(1, 1).indicesOf('a')], []);
+    assert.throws(() => source.indicesOf('a'), TypeError);
+  }
+});
+
+test('sparse dictionary matches retain only the returned positions', () => {
+  const codes = new Uint8Array(10000);
+  codes[7777] = 1;
+  const labels = new DictionaryVector(vectorFromArray(codes), vectorFromArray(['common', 'rare']));
+  const rare = labels.indicesOf('rare');
+  assert.deepEqual([...rare], [7777]);
+  assert.equal(rare.buffer.byteLength, rare.byteLength);
+  assert.equal(labels.indicesOf('missing').buffer.byteLength, 0);
+});
+
 test('dictionary lookups compare nested values by field name and entry order', () => {
   const type = struct([field('items', mapType('utf8', list('float64'))), field('id', 'int64')]);
   const items = [['x', [NaN, null]], ['x', [0]]];

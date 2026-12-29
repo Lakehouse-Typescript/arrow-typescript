@@ -91,8 +91,12 @@ export function byteLength(text: string) {
 // Avoid creating a destination view and invoking encodeInto for each short label.
 export function writeUtf8(text: string, data: Uint8Array, pos: number, length: number) {
   if (text.length > 64) {
-    encoder.encodeInto(text, data.subarray(pos, pos + length));
-    return;
+    const { read, written } = encoder.encodeInto(text, data.subarray(pos, pos + length));
+    if (read === text.length) return;
+    // Even with an exact-size destination the encoder can stop at a code point boundary.
+    text = text.slice(read);
+    pos += written;
+    length -= written;
   }
   if (length === text.length) {
     for (let j = 0; j < length; ++j) data[pos + j] = text.charCodeAt(j);

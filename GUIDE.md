@@ -72,8 +72,9 @@ directly through the same `get(i)` API.
 resolves codes on access and caches decoded strings in small dictionaries.
 Use `.indices` for the code vector and `.dictionary` for the dictionary values.
 `.indicesOf(value)` returns all row positions where `.get()` matches the search
-value. Binary values match byte for byte, lists and map entries match in order,
-and structs match by field name and value. `NaN` matches `NaN`.
+value. A slice compares each referenced code at most once and returns positions
+relative to the slice. Binary values match byte for byte, lists and map entries
+match in order, and structs match by field name and value. `NaN` matches `NaN`.
 
 ```ts
 import { dictionaryFromArray, openIPCFile, tableFromArrays, tableToIPC } from 'arrow-typescript';
@@ -96,7 +97,7 @@ file bytes. Each call decodes the requested batch. `tableFromIPC` reads all batc
 
 ## Read selected columns
 
-Pass `columns` to `tableFromIPC`, `openIPCFile`, `openIPCFileAsync`, `readIPCStream`, or
+Pass `columns` to `tableFromIPC`, `openIPCFile`, `openIPCFileAsync`, `openIPCStream`, `readIPCStream`, or
 `createIPCMessageReader` to decode just the top-level fields you need.
 The output follows the requested order and keeps field, schema, batch, and
 file metadata. Use unique field names from the source schema. Each selected
@@ -173,8 +174,11 @@ close it after all reads finish.
 `tableToIPC(table)` produces an IPC stream by default. `tableFromIPC` accepts
 a complete stream or file as a Uint8Array or ArrayBuffer. For incremental
 processing, pass any synchronous or asynchronous iterable of byte chunks to
-`readIPCStream`. The writer takes an explicit schema so it can also emit
-a schema-only stream.
+`readIPCStream`. A producer can refill its buffer on each iterator step.
+The reader copies selected bytes before the next step. For a plain array of
+chunks, the reader can share contiguous ranges directly. Keep the array’s
+bytes stable while using the returned batches. The writer takes an explicit
+schema so it can also emit a schema-only stream.
 
 ```ts
 import { readIPCStream, tableFromRows, writeIPCStream } from 'arrow-typescript';
@@ -185,6 +189,33 @@ for await (const batch of readIPCStream(chunks)) {
   console.log(batch.numRows); // 2
 }
 ```
+
+### Verify a finite transfer
+
+Use `openIPCStream` to inspect a projected schema immediately, including for a
+schema-only stream. Iteration checks the entire transport through EOF. Save a
+checkpoint after the loop completes so the final transport read also succeeds.
+
+```ts
+import { openIPCStream } from 'arrow-typescript';
+
+const stream = await openIPCStream(chunks, {
+  columns: ['id'],
+  requireEndMarker: true,
+});
+try {
+  console.log(stream.schema.fields);
+  for await (const batch of stream.batches) console.log(batch.numRows);
+} finally {
+  await stream.close();
+}
+```
+
+The default accepts physical EOF at a frame boundary. Set `requireEndMarker`
+when the writer always emits an explicit end marker. The reader keeps selected
+data stable as the producer reuses its buffers. Pass `signal` for cancellation.
+Use `close()` after schema inspection to release the source early. For a live
+channel that stays open after the marker, use `readIPCStream`.
 
 ## Read Iceberg scans
 
@@ -287,6 +318,12 @@ buffer slot in V4 unions with zero top-level nulls. The active child controls
 nullability. Here, tag `3` requires an integer and tag `7` accepts either text
 or a null such as `{ typeId: 7, value: null }`.
 
+When every arm is required, `tableToIPC` keeps missing rows in the indices of
+a top-level union dictionary. Slices carry just the referenced entries.
+For plain IPC and nested union dictionaries with missing rows, include a
+nullable arm to represent a visible null. Null parents and inactive arms can
+keep padding in their children.
+
 Specify time and duration as `{ kind: 'time', unit: 'ms' }` or
 `{ kind: 'duration', unit: 'us' }`. Units are `s`, `ms`, `us` and `ns`.
 
@@ -378,7 +415,9 @@ Licensed under Apache-2.0.
 `vectorFromBuffers('int32', { length: 2, data: Int32Array.of(4, 8) })`
 wraps typed data directly. Nested columns accept `children`, variable-length
 columns accept `valueOffsets`, and `nullBitmap` marks valid rows with set bits.
-The caller owns the buffers and keeps them stable for the vector's lifetime.
+The vector keeps its own list of child references, so a builder can reuse the
+`children` array. The caller owns the buffers and keeps them stable for the
+vector's lifetime.
 A buffer may have spare capacity. IPC writers trim it to the column length,
 clear unused bitmap bits and rebase nonzero offsets. A list or map can
 reference a subrange of its child, including a sliced map entry struct.
@@ -387,7 +426,11 @@ These operations leave the input views unchanged.
 For Flight and other framed transports, send the `schema` message from
 `createIPCMessageWriter(schema)` first, then each message from `write(batch)`.
 Pass each header and body to the same `createIPCMessageReader().read(header, body)`
-instance. Schema and dictionary messages update reader state. Record messages
-return a batch. `inspectIPCBatches(bytes)` exposes the schema, nodes, encoded
+instance. Each `write(batch)` prepares one batch before its first message.
+An encoding error leaves the writer ready to retry. Send messages in yield
+order, as each yielded dictionary becomes part of the stream. After an early
+break, start a fresh write using the same writer and reader. Schema and
+dictionary messages update reader state. Record messages return a batch.
+`inspectIPCBatches(bytes)` exposes the schema, nodes, encoded
 buffer ranges and compression for dictionary-free streams and files so a
 storage reader can use its own codecs.

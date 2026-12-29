@@ -21,6 +21,14 @@ export function containsUnion(type: DataType): boolean {
   return 'fields' in type && type.fields.some(f => containsUnion(f.type));
 }
 
+// A union has no validity bitmap. With only required arms, missing rows
+// need a nullable dictionary index to keep the schema intact.
+export function needsUnionDictionary(column: Vector) {
+  const type = column.type;
+  return column.nullCount > 0 && typeof type === 'object' && 'typeIds' in type &&
+    type.fields.every(f => !f.nullable);
+}
+
 // Arrow union tags are signed bytes in the range 0 to 127. A schema may
 // assign them in any order, independently of the position of each child.
 export function unionChildById(typeIds: readonly number[]) {

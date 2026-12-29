@@ -846,7 +846,9 @@ function hasNullKey(keys: Vector, first: number, end: number): boolean {
 /** Wrap an existing Arrow column without converting values through JS rows. */
 export function vectorFromBuffers<const T extends DataType>(type: T, input: VectorBuffers): Vector<T> {
   validateType(type);
-  const { length, nullBitmap, data, dataBuffers, valueOffsets, valueSizes, typeIds, children = [] } = input;
+  const { length, nullBitmap, data, dataBuffers, valueOffsets, valueSizes, typeIds } = input;
+  // Keep the validated child order even when a builder reuses its scratch array.
+  const children = input.children?.slice() ?? [];
   if (valueSizes !== undefined && !isListView(type)) throw new TypeError('Expected a list view vector');
   if (dataBuffers !== undefined && !isByteView(type)) throw new TypeError('Expected a byte view vector');
   if (!Number.isInteger(length) || length < 0 || length > 0x7fffffff) throw new RangeError('Invalid vector length');

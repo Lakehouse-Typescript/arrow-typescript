@@ -3,7 +3,7 @@ import test from 'node:test';
 import {
   createIPCMessageReader, createIPCMessageWriter, DictionaryVector, field, fixedSizeList, inspectIPCBatches,
   largeList, list, mapType, recordBatchFromArrays, struct,
-  tableFromIPC, tableToIPC, union, Vector, vectorFromArray, vectorFromBuffers, vectorFromUtf8, writeIPCStream,
+  tableFromArrays, tableFromIPC, tableToIPC, union, Vector, vectorFromArray, vectorFromBuffers, vectorFromUtf8, writeIPCStream,
 } from 'arrow-typescript';
 import { decodeMessage } from '../dist/ipc-metadata.js';
 
@@ -99,6 +99,66 @@ for (const kind of ['denseUnion', 'sparseUnion']) {
       assert.deepEqual(result.getChild('items').toArray(), [[value], null, [null], [value]]);
       assert.deepEqual([...result.getChild('items').children[0].buffers[0]], [42, 77, 42]);
     }
+  });
+
+  test(kind + ' keeps missing indices separate from required union arms in selected and mixed batches', async () => {
+    const type = union(kind, [field('name', 'utf8', false), field('id', 'int32', false)], [7, 42]);
+    const values = vectorFromArray([
+      { typeId: 7, value: 'kept' }, { typeId: 42, value: 5 }, { typeId: 7, value: 'unused' },
+    ], type);
+    const codes = vectorFromArray([2n, 1n, null, 0n, 1n, 2n], 'uint64');
+    const selected = tableFromArrays({ choice: new DictionaryVector(codes, values) }).slice(1, -1);
+    const empty = selected.slice(1, 2);
+    const plain = tableFromArrays({ choice: values.slice(0, 2) });
+    const mixed = empty.concat(selected, plain, empty);
+    for (const format of ['file', 'stream']) {
+      for (const input of [selected, empty, mixed]) {
+        const bytes = tableToIPC(input, format);
+        assert.equal(Buffer.from(bytes).includes('unused'), false);
+        const restored = tableFromIPC(bytes);
+        assert.deepEqual(restored.schema, input.schema);
+        assert.deepEqual(restored.toArray(), input.toArray());
+        const column = restored.batches[0].columns[0];
+        assert.ok(column instanceof DictionaryVector);
+        if (input === selected) {
+          assert.deepEqual(column.indices.toArray(), [0, null, 1, 0]);
+          assert.deepEqual([...column.dictionary.buffers[0]], [42, 7]);
+        }
+      }
+      assert.throws(() => tableToIPC(selected, format, { dictionaryColumns: [] }), /nullable union arm/);
+      assert.deepEqual(tableFromIPC(tableToIPC(plain, format, { dictionaryColumns: [] })).toArray(), plain.toArray());
+    }
+    const writer = createIPCMessageWriter(selected.schema);
+    assert.throws(() => writer.write(selected.batches[0]).next(), /nullable union arm/);
+    await assert.rejects(Array.fromAsync(writeIPCStream(selected.schema, selected.batches)), /nullable union arm/);
+  });
+
+  test(kind + ' plain IPC checks visible nested dictionary indices and keeps masked rows', () => {
+    const type = union(kind, [field('id', 'int32', false)], [5]);
+    const values = vectorFromArray([{ typeId: 5, value: 7 }], type);
+    const child = new DictionaryVector(vectorFromArray([0, null, 0], 'int8'), values);
+    for (const [container, layout] of [
+      [struct([field('choice', type)]), {}],
+      [list(type), { valueOffsets: Int32Array.of(0, 1, 2, 3) }],
+    ]) {
+      const nested = mask => vectorFromBuffers(container, {
+        length: 3, children: [child], nullBitmap: Uint8Array.of(mask), ...layout,
+      });
+      const visible = tableFromArrays({ nested: nested(7) });
+      const hidden = tableFromArrays({ nested: nested(5) });
+      for (const format of ['file', 'stream']) {
+        assert.throws(() => tableToIPC(visible, format), /nullable union arm.*\.(choice|item)/);
+        for (const table of [hidden, visible.slice(2)]) {
+          assert.deepEqual(tableFromIPC(tableToIPC(table, format)).toArray(), table.toArray());
+        }
+      }
+    }
+    const outer = union('sparseUnion', [field('choice', type), field('text', 'utf8')]);
+    const nested = vectorFromBuffers(outer, {
+      length: 3, typeIds: Uint8Array.of(0, 1, 0), children: [child, vectorFromArray([null, 'ok', null])],
+    });
+    const table = tableFromArrays({ nested });
+    assert.deepEqual(tableFromIPC(tableToIPC(table)).toArray(), table.toArray());
   });
 }
 

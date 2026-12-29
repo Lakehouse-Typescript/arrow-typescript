@@ -2,6 +2,7 @@ import { ChunkedVector } from './chunked.js';
 import { DictionaryVector } from './dictionary.js';
 import { runIndex } from './run-end.js';
 import type { Field } from './schema.js';
+import { containsUnion, needsUnionDictionary } from './union.js';
 import type { Vector } from './vector.js';
 
 type Check = (start: number, end: number) => void;
@@ -12,7 +13,7 @@ function missing(path: string): never {
 
 // A physical child can contain padding under a null parent or an inactive union arm.
 // Build checks only for branches with possible violations, then follow visible ranges.
-function checkFor(v: Vector, f: Field, path: string, required = !f.nullable): Check | undefined {
+function checkFor(v: Vector, f: Field, path: string, required = !f.nullable, plain = false): Check | undefined {
   if (!v.length) return;
   if (typeof f.type === 'string' && (!required || !v.nullCount)) return;
   if (v instanceof ChunkedVector) {
@@ -20,7 +21,7 @@ function checkFor(v: Vector, f: Field, path: string, required = !f.nullable): Ch
     const parts = v.chunks.flatMap(chunk => {
       const start = offset;
       offset += chunk.length;
-      const check = checkFor(chunk, f, path, required);
+      const check = checkFor(chunk, f, path, required, plain);
       return check ? [{ start, end: offset, check }] : [];
     });
     if (!parts.length) return;
@@ -38,13 +39,15 @@ function checkFor(v: Vector, f: Field, path: string, required = !f.nullable): Ch
     };
   }
   if (v instanceof DictionaryVector) {
-    const check = checkFor(v.dictionary, f, path, required);
-    if (!check && !(required && v.indices.nullCount)) return;
+    const check = checkFor(v.dictionary, f, path, required, plain);
+    const needsArm = plain && needsUnionDictionary(v);
+    if (!check && !needsArm && !(required && v.indices.nullCount)) return;
     const seen = new Set<number>();
     return (start, end) => {
       for (let i = start; i < end; i++) {
         const value = v.indices.get(i);
         if (value === null) {
+          if (needsArm) throw new TypeError('A null dictionary index needs a nullable union arm for plain IPC at ' + path);
           if (required) missing(path);
         } else if (check) {
           const code = Number(value);
@@ -59,14 +62,14 @@ function checkFor(v: Vector, f: Field, path: string, required = !f.nullable): Ch
   if (typeof type === 'object' && type.kind === 'runEndEncoded') {
     // One run can represent billions of rows. Its validity lives in the values child.
     const values = type.fields[1];
-    const check = checkFor(v.children[1]!, values, path, required || !values.nullable);
+    const check = checkFor(v.children[1]!, values, path, required || !values.nullable, plain);
     if (!check) return;
     const ends = v.children[0]!;
     return (start, end) => {
       if (start < end) check(runIndex(ends, v.offset + start), runIndex(ends, v.offset + end - 1) + 1);
     };
   }
-  const children = childCheck(v, f, path);
+  const children = childCheck(v, f, path, plain);
   if (!v.nullCount) return children;
   if (!required && !children) return;
   return (start, end) => {
@@ -82,9 +85,9 @@ function checkFor(v: Vector, f: Field, path: string, required = !f.nullable): Ch
   };
 }
 
-function childCheck(v: Vector, { type }: Field, path: string): Check | undefined {
+function childCheck(v: Vector, { type }: Field, path: string, plain: boolean): Check | undefined {
   if (typeof type !== 'object') return;
-  const child = (f: Field, i: number) => checkFor(v.children[i]!, f, path + '.' + f.name);
+  const child = (f: Field, i: number) => checkFor(v.children[i]!, f, path + '.' + f.name, !f.nullable, plain);
   if (type.kind === 'struct') {
     const checks = type.fields.map(child).filter(check => check !== undefined);
     if (!checks.length) return;
@@ -136,4 +139,12 @@ function childCheck(v: Vector, { type }: Field, path: string): Check | undefined
 export function validateRequired(column: Vector, field: Field): void {
   if (!field.nullable && column.nullCount) missing(field.name);
   checkFor(column, field, field.name)?.(0, column.length);
+}
+
+// Check before compaction, while a missing dictionary index can still be
+// distinguished from padding under a null parent or inactive union arm.
+export function validatePlainUnions(column: Vector): void {
+  if (!containsUnion(column.type)) return;
+  const root = { name: 'column', type: column.type, nullable: true, metadata: {} };
+  checkFor(column, root, root.name, false, true)?.(0, column.length);
 }

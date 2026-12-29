@@ -1,4 +1,5 @@
 import { dictionaryWriters } from './ipc-dictionary.js';
+import { validatePlainUnions } from './required.js';
 import { isByteView } from './byte-view.js';
 import { compress } from './compression.js';
 import { maxNestingDepth, type Compression, type IPCWriteOptions } from './ipc-options.js';
@@ -12,7 +13,7 @@ export const magic = new TextEncoder().encode('ARROW1');
 const eos = Uint8Array.of(255, 255, 255, 255, 0, 0, 0, 0);
 const align = (n: number) => Math.ceil(n / 8) * 8;
 
-function join(chunks: readonly Uint8Array[]): Uint8Array {
+function join(chunks: readonly Uint8Array[]): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array(chunks.reduce((n, chunk) => n + chunk.length, 0));
   let pos = 0;
   for (const chunk of chunks) {
@@ -107,7 +108,7 @@ function pairs(items: Pair[]) {
 }
 
 function encodeBatch(columns: readonly Vector[], rows: number, custom: Metadata, compression?: Compression,
-  zstd?: IPCWriteOptions['zstd'], dictionary?: { id: number; delta: boolean }) {
+  zstd?: IPCWriteOptions['zstd'], dictionary?: { id: number; delta: boolean; publish: (() => void) | undefined }) {
   const nodes: Pair[] = [], buffers: Pair[] = [];
   const variadic: number[] = [];
   const chunks: Uint8Array[] = [];
@@ -126,7 +127,10 @@ function encodeBatch(columns: readonly Vector[], rows: number, custom: Metadata,
     }
     vector.children.forEach(visit);
   }
-  columns.forEach(visit);
+  for (const column of columns) {
+    validatePlainUnions(column);
+    visit(column);
+  }
   const codec = compression ? table(byte(compression === 'lz4' ? 0 : 1)) : undefined;
   const record = variadic.length
     ? table(long(rows), pairs(nodes), pairs(buffers), codec,
@@ -135,18 +139,19 @@ function encodeBatch(columns: readonly Vector[], rows: number, custom: Metadata,
   const header = dictionary
     ? frame(2, table(long(dictionary.id), record, byte(+dictionary.delta)), size)
     : frame(3, record, size, custom);
-  return { header, chunks, size, dictionary: !!dictionary };
+  return { header, chunks, size, dictionary: !!dictionary, publish: dictionary?.publish };
 }
 
-function* messages(batch: RecordBatch, writers: Dictionaries, compression?: Compression, zstd?: IPCWriteOptions['zstd']) {
+function* messages(batch: RecordBatch, writers: Dictionaries, compression?: Compression,
+  zstd?: IPCWriteOptions['zstd'], stage = false) {
   if (!writers.size) {
     yield encodeBatch(batch.columns, batch.numRows, batch.metadata, compression, zstd);
     return;
   }
   const columns = batch.columns.slice();
   for (const [id, writer] of writers) {
-    const { indices, values, delta } = writer.encode(columns[id]!);
-    if (values) yield encodeBatch([values], values.length, {}, compression, zstd, { id, delta });
+    const { indices, values, delta, publish } = writer.encode(columns[id]!, stage);
+    if (values) yield encodeBatch([values], values.length, {}, compression, zstd, { id, delta, publish });
     columns[id] = indices;
   }
   yield encodeBatch(columns, batch.numRows, batch.metadata, compression, zstd);
@@ -168,7 +173,7 @@ function footer(s: Schema, writers: Dictionaries, dicts: Block[], records: Block
 }
 
 export function tableToIPC(table: Table | RecordBatch, format: 'stream' | 'file' = 'stream',
-  { compression, dictionaryColumns, zstd }: IPCWriteOptions = {}): Uint8Array {
+  { compression, dictionaryColumns, zstd }: IPCWriteOptions = {}): Uint8Array<ArrayBuffer> {
   if (format !== 'stream' && format !== 'file') throw new TypeError('Unknown IPC format');
   const chunks: Uint8Array[] = [];
   const blocks: Block[] = [], dicts: Block[] = [];
@@ -221,12 +226,25 @@ export function createIPCMessageWriter(
 ) {
   const writers = dictionaryWriters(schema, dictionaryColumns);
   const header = schemaFrame(schema, writers, compression).subarray(8);
+  let revision = 0;
   return {
     schema: { header, body: new Uint8Array(0) } as IPCMessage,
     *write(batch: RecordBatch): Generator<IPCMessage, void, unknown> {
       if (!equal(schema, batch.schema)) throw new TypeError('Record batch schema mismatch');
-      for (const encoded of messages(batch, writers, compression, zstd)) {
-        yield { header: encoded.header.subarray(8), body: join(encoded.chunks) };
+      // Finish encoding before the first yield so a failed write is retryable
+      // even when the caller collects the whole generator into an array.
+      let expected = revision;
+      const staged = Array.from(messages(batch, writers, compression, zstd, true), encoded => ({
+        message: { header: encoded.header.subarray(8), body: join(encoded.chunks) },
+        publish: encoded.publish,
+      }));
+      for (const { message, publish } of staged) {
+        if (publish) {
+          if (revision !== expected) throw new Error('Interleaved IPC dictionary write. Retry the batch in order.');
+          publish();
+          expected = ++revision;
+        }
+        yield message;
       }
     },
   };

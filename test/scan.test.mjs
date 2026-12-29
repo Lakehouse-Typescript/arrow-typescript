@@ -141,3 +141,20 @@ test('short utf8 strings preserve code point boundaries and reject invalid bytes
     }
   }
 });
+
+test('a partial encodeInto result preserves the rest of each long string', t => {
+  const encode = TextEncoder.prototype.encodeInto;
+  t.mock.method(TextEncoder.prototype, 'encodeInto', function (text, output) {
+    return encode.call(this, text, output.subarray(0, 65));
+  });
+  const values = [
+    'x'.repeat(64) + '🌼東京', 'é'.repeat(72), 'x'.repeat(73) + 'Данные',
+    'ascii'.repeat(20), null, 'next',
+  ];
+  for (const type of ['utf8', 'largeUtf8', 'utf8View']) {
+    const vector = vectorFromArray(values, type);
+    assert.deepEqual(vector.toArray(), values);
+    const table = tableFromArrays({ text: vector });
+    assert.deepEqual(tableFromIPC(tableToIPC(table)).getChild('text').toArray(), values);
+  }
+});

@@ -98,15 +98,36 @@ export class DictionaryVector<T extends DataType = DataType> extends DeferredVec
 
   /** Return matching row positions. Every dictionary entry is compared at most once. */
   indicesOf(value: ValueOf<T> | null): Uint32Array {
-    const matches = new Uint8Array(this.dictionary.length);
-    for (let i = 0; i < matches.length; i++) matches[i] = +sameValue(this.dictionary.get(i), value);
+    // A short slice can reference just a few values in a large shared dictionary.
+    // Cache comparisons on demand, leaving unreferenced entries untouched.
+    const dense = this.dictionary.length <= this.length * 16 ? new Uint8Array(this.dictionary.length) : undefined;
+    const sparse = dense ? undefined : new Map<number, number>();
     const rows = new Uint32Array(this.length);
-    let count = 0;
-    for (let i = 0; i < this.length; i++) {
-      const valid = !this.validity || bit(this.validity, this.indices.offset + i);
-      if (valid ? matches[Number(this.codes[i])] : value === null) rows[count++] = i;
+    let count = 0, i = 0, unseen = this.dictionary.length;
+    for (; i < this.length && unseen; i++) {
+      if (this.validity && !bit(this.validity, this.indices.offset + i)) {
+        if (value === null) rows[count++] = i;
+        continue;
+      }
+      const code = Number(this.codes[i]);
+      let match = dense ? dense[code] : sparse!.get(code);
+      if (!match) {
+        match = sameValue(this.dictionary.get(code), value) ? 2 : 1;
+        unseen--;
+        if (dense) dense[code] = match;
+        else sparse!.set(code, match);
+      }
+      if (match === 2) rows[count++] = i;
     }
-    return rows.subarray(0, count);
+    // Once every code is known, a dense scan needs just the byte lookup.
+    if (dense) {
+      for (; i < this.length; i++) {
+        const valid = !this.validity || bit(this.validity, this.indices.offset + i);
+        if (valid ? dense[Number(this.codes[i])] === 2 : value === null) rows[count++] = i;
+      }
+    }
+    // Let small results release the full-size scratch buffer.
+    return count * 4 < rows.length ? rows.slice(0, count) : rows.subarray(0, count);
   }
 
   protected materialize(): Vector<T> {

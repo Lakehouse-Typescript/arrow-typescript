@@ -1,6 +1,6 @@
-# Arrow TypeScript — Apache Arrow IPC files and streams
+# Arrow TypeScript
 
-Build typed columns and exchange Apache Arrow record batches in TypeScript and JavaScript. Read and write Arrow IPC files and streams in Node.js or a browser.
+Build Apache Arrow tables from typed columns in TypeScript or JavaScript. Exchange record batches between Node.js and browsers using Arrow IPC files and streams.
 
 Node.js 22.15+ · [`arrow-typescript` on npm](https://www.npmjs.com/package/arrow-typescript) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
@@ -10,7 +10,7 @@ Node.js 22.15+ · [`arrow-typescript` on npm](https://www.npmjs.com/package/arro
 npm install arrow-typescript
 ```
 
-Save this as `events.mjs` and run `node events.mjs`. It writes an IPC file in memory, selects just `id` and `city`, then prints the last two rows.
+Save this as `events.mjs` and run `node events.mjs`. The writer saves all three columns in an in-memory IPC file. The reader asks for just `id` and `city`.
 
 ```ts
 import { field, schema, tableFromArrays, tableFromIPC, tableToIPC } from 'arrow-typescript';
@@ -33,7 +33,7 @@ console.log(restored.slice(1).toArray());
 // [{ id: 2n, city: null }, { id: 3n, city: '東京' }]
 ```
 
-Use `restored.getChild('city')?.get(2)` to read `東京` directly from the column.
+`slice(1)` skips the first row, leaving IDs `2n` and `3n`. If you just want the city in the last row, `restored.getChild('city')?.get(2)` reads `東京` directly from the column.
 
 ## Read larger datasets
 

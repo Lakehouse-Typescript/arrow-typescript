@@ -137,20 +137,113 @@ export function tableFromIPC(input: Uint8Array | ArrayBuffer, options: IPCReadOp
   return new Table(stream.reader.schema, batches);
 }
 
-// Retain at most one unread input chunk. A contiguous frame remains a view of its source.
-async function* chunks(source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>) {
-  for await (const bytes of source) {
-    if (!(bytes instanceof Uint8Array)) throw new TypeError('Expected Uint8Array stream chunks');
-    if (bytes.length) yield new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  }
+export interface IPCStreamReadOptions extends IPCReadOptions {
+  /** Cancels opening and subsequent reads, including a pending transport read. */
+  signal?: AbortSignal;
+  /** Require an explicit end marker in addition to transport EOF. */
+  requireEndMarker?: boolean;
+}
+
+export interface AsyncIPCStream {
+  readonly schema: Schema;
+  readonly batches: AsyncGenerator<RecordBatch>;
+  /** Release the input early, for example after inspecting the schema. */
+  close(): Promise<void>;
+}
+
+type StreamInput = AsyncIterable<Uint8Array> | Iterable<Uint8Array>;
+
+/** Open one finite stream. Exhaust batches to verify the end of the transport. */
+export async function openIPCStream(source: StreamInput, options: IPCStreamReadOptions = {}): Promise<AsyncIPCStream> {
+  const { signal, requireEndMarker = false } = options;
+  if (typeof requireEndMarker !== 'boolean') throw new TypeError('Expected a boolean requireEndMarker');
+  const stop = new AbortController();
+  const frames = decodeStream(source, options, {
+    signal: signal ? AbortSignal.any([signal, stop.signal]) : stop.signal, requireEndMarker,
+  });
+  const first = await frames.next();
+  check(!first.done && !(first.value instanceof RecordBatch), 'missing schema');
+  return {
+    schema: first.value,
+    // The only schema was consumed above. Returning the paused iterator directly
+    // lets callers release it even before asking for the first record batch.
+    batches: frames as AsyncGenerator<RecordBatch>,
+    async close() {
+      const done = frames.return(undefined);
+      stop.abort();
+      await done;
+    },
+  };
 }
 
 export async function* readIPCStream(
-  source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>, options: IPCReadOptions = {},
+  source: StreamInput, options: IPCReadOptions = {},
 ): AsyncGenerator<RecordBatch> {
+  // Live transports can continue after a marker. Only openIPCStream reads to EOF.
+  for await (const frame of decodeStream(source, options)) {
+    if (frame instanceof RecordBatch) yield frame;
+  }
+}
+
+async function* decodeStream(
+  source: StreamInput, options: IPCReadOptions,
+  finite?: { signal: AbortSignal; requireEndMarker: boolean },
+): AsyncGenerator<Schema | RecordBatch> {
+  const signal = finite?.signal;
+  signal?.throwIfAborted();
   const limits = readLimits(options);
-  const input = chunks(source);
+  // Ordinary chunk arrays provide stable storage. Iterators may refill one
+  // buffer on the next pull, while a header, projected range or dictionary is still in use.
+  const borrow = !finite && Array.isArray(source) && !(Symbol.asyncIterator in source)
+    && source[Symbol.iterator] === Array.prototype[Symbol.iterator];
+  const input = Symbol.asyncIterator in source ? source[Symbol.asyncIterator]() : source[Symbol.iterator]();
   const stream = new StreamReader(limits);
+  let ended = false;
+  let interrupted = false;
+  let failed = false;
+  let interrupt: ((reason: unknown) => void) | undefined;
+  let closing: Promise<unknown> | undefined;
+  function release() {
+    if (!ended) closing ??= Promise.resolve().then(() => input.return?.());
+    return closing;
+  }
+  function abort() {
+    if (interrupt) {
+      interrupted = true;
+      interrupt(signal!.reason);
+    }
+    // Release a paused input even if the consumer never asks for another batch.
+    void release()?.catch(() => {});
+  }
+  signal?.addEventListener('abort', abort, { once: true });
+
+  async function nextChunk(): Promise<Uint8Array> {
+    while (true) {
+      signal?.throwIfAborted();
+      const result = input.next();
+      let next;
+      if (!signal || !('then' in result)) next = await result;
+      else {
+        try {
+          next = await new Promise<IteratorResult<Uint8Array>>((resolve, reject) => {
+            interrupt = reject;
+            result.then(resolve, reject);
+            if (signal.aborted) abort();
+          });
+        } finally {
+          interrupt = undefined;
+        }
+      }
+      signal?.throwIfAborted();
+      if (next.done) {
+        ended = true;
+        return new Uint8Array();
+      }
+      const bytes = next.value instanceof Uint8Array ? next.value : await next.value;
+      if (!(bytes instanceof Uint8Array)) throw new TypeError('Expected Uint8Array stream chunks');
+      if (bytes.length) return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    }
+  }
   let pending: Uint8Array = new Uint8Array();
   async function take(n: number, mode?: 'allowEOF' | 'skip'): Promise<Uint8Array> {
     check(n >= 0, 'negative frame size');
@@ -159,10 +252,9 @@ export async function* readIPCStream(
     let length = 0;
     while (length < n) {
       if (!pending.length) {
-        const next = await input.next();
-        if (next.done && mode === 'allowEOF' && !length) return new Uint8Array();
-        check(!next.done, 'truncated stream');
-        pending = next.value;
+        pending = await nextChunk();
+        if (!pending.length && mode === 'allowEOF' && !length) return pending;
+        check(pending.length, 'truncated stream');
       }
       const count = Math.min(n - length, pending.length);
       if (mode === 'skip') {
@@ -172,7 +264,7 @@ export async function* readIPCStream(
       }
       const part = pending.subarray(0, count);
       pending = pending.subarray(count);
-      if (count === n) return part;
+      if (count === n) return borrow ? part : part.slice();
       // Grow with actual input. A fragmented frame needs one buffer even for
       // one-byte chunks, and a truncated header cannot force a full allocation.
       if (length + count > bytes.length) {
@@ -188,7 +280,7 @@ export async function* readIPCStream(
   }
   function takeBody(message: ReturnType<typeof decodeMessage>) {
     const length = message.length;
-    if (!limits.columns || !stream.reader || message.kind === 1 || length <= pending.length) return take(length);
+    if (!limits.columns || !stream.reader || message.kind === 1 || (borrow && length <= pending.length)) return take(length);
     // The file reader's plan groups selected buffers in byte order. Drain
     // skipped columns and padding so the next frame starts at the right byte.
     return readBuffers(async groups => {
@@ -205,20 +297,38 @@ export async function* readIPCStream(
   }
   try {
     while (true) {
+      signal?.throwIfAborted();
       const prefix = await take(4, 'allowEOF');
-      if (!prefix.length) break;
+      if (!prefix.length) {
+        check(!finite?.requireEndMarker, 'missing stream end marker');
+        break;
+      }
       let length = view(prefix).getInt32(0, true);
       if (length === -1) length = view(await take(4)).getInt32(0, true);
-      if (!length) break;
+      if (!length) {
+        if (finite) check(!pending.length && !(await nextChunk()).length, 'trailing bytes after stream');
+        break;
+      }
       check(length <= limits.maxMetadataBytes, 'metadata limit');
       const message = decodeMessage(await take(length));
       check(message.length <= limits.maxBodyBytes, 'body limit');
       const batch = stream.accept(message, await takeBody(message));
+      signal?.throwIfAborted();
       if (batch) yield batch;
+      else if (finite && message.kind === 1) yield stream.reader!.schema;
     }
     check(stream.reader, 'missing schema');
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    await input.return(undefined);
+    signal?.removeEventListener('abort', abort);
+    // An async generator queues return() behind a stalled next(). Only that
+    // case needs detached cleanup. Preserve a read error over a cleanup error.
+    if (!interrupted) {
+      if (failed) await release()?.catch(() => {});
+      else await release();
+    }
   }
 }
 

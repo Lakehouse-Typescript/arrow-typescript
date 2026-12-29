@@ -34,7 +34,22 @@ export interface AsyncIPCFile extends Omit<IPCFile, 'readBatch'> {
 /** Open an IPC file by range, fetching only selected column buffers when projected. */
 export declare function openIPCFileAsync(input: IPCFileInput, options?: IPCFileReadOptions): Promise<AsyncIPCFile>;
 export declare function tableFromIPC(input: Uint8Array | ArrayBuffer, options?: IPCReadOptions): Table;
-export declare function readIPCStream(source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>, options?: IPCReadOptions): AsyncGenerator<RecordBatch>;
+export interface IPCStreamReadOptions extends IPCReadOptions {
+    /** Cancels opening and subsequent reads, including a pending transport read. */
+    signal?: AbortSignal;
+    /** Require an explicit end marker in addition to transport EOF. */
+    requireEndMarker?: boolean;
+}
+export interface AsyncIPCStream {
+    readonly schema: Schema;
+    readonly batches: AsyncGenerator<RecordBatch>;
+    /** Release the input early, for example after inspecting the schema. */
+    close(): Promise<void>;
+}
+type StreamInput = AsyncIterable<Uint8Array> | Iterable<Uint8Array>;
+/** Open one finite stream. Exhaust batches to verify the end of the transport. */
+export declare function openIPCStream(source: StreamInput, options?: IPCStreamReadOptions): Promise<AsyncIPCStream>;
+export declare function readIPCStream(source: StreamInput, options?: IPCReadOptions): AsyncGenerator<RecordBatch>;
 /** Consume the separate header and body supplied by message-based transports. */
 export declare function createIPCMessageReader(options?: IPCReadOptions): {
     readonly schema: Schema | undefined;
@@ -60,3 +75,4 @@ export declare function inspectIPCBatches(bytes: Uint8Array, options?: IPCReadLi
     schema: Schema;
     batches: Iterable<IPCBatchLayout>;
 };
+export {};
