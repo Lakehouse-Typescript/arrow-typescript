@@ -306,6 +306,11 @@ console.log(offsets.get(0)?.nanoseconds); // 500n
 
 Use `{ kind: 'fixedSizeBinary', byteWidth: 16 }` for fixed-width bytes.
 Use `struct([field('x', 'int32')])` for a nested record.
+Use `field('id', 'int32', false)` to require an ID on every present record.
+Record batches and IPC readers check required values along the selected paths
+and report the field name, such as `customer.id`. A null parent can keep
+padding in its children. List views, unions, dictionaries and slices check
+the values their rows actually reference.
 Use `largeList('utf8')`, `fixedSizeList('float32', 3)`, and
 `mapType('utf8', 'int32')` for nested columns. Map input accepts a JavaScript
 Map or an array of key-value pairs. Large byte columns use `'largeUtf8'` and

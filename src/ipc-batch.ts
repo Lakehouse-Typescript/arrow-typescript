@@ -136,13 +136,14 @@ export class BatchReader {
   }
 
   batch(message: Message, body: BatchBody): RecordBatch {
-    return this.decode(message, body, this.info.schema, this.projection);
+    const { columns, rows } = this.decode(message, body, this.info.schema, this.projection);
+    return new RecordBatch(this.schema, columns, rows, message.metadata);
   }
 
   private decode(
     message: Message, body: BatchBody | BufferPlan, source: Schema,
     projection?: { schema: Schema; slots: ArrayLike<number> },
-  ): RecordBatch {
+  ): { columns: Vector[]; rows: number } {
     const header = message.kind === 2 ? message.header.table(1) : message.header;
     let compression: Compression | undefined;
     if (header.slot(3)) {
@@ -326,6 +327,8 @@ export class BatchReader {
     }
     check(viewIndex === variadic.length, 'unexpected variadic buffer counts');
     check(node === nodes.length && buffer === buffers.length, 'unexpected field nodes or buffers');
-    return new RecordBatch(output, columns, rows, message.metadata);
+    // A dictionary may contain unused entries. Validate logical fields once the
+    // referencing batch supplies its indices and parent validity masks.
+    return { columns, rows };
   }
 }

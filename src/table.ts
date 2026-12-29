@@ -1,3 +1,4 @@
+import { validateRequired } from './required.js';
 import { ChunkedVector } from './chunked.js';
 import { checkMetadata, equal, field, schema, type Metadata, type Schema } from './schema.js';
 import { isRow, property, sliceBounds, Vector, vectorFromArray, type Values } from './vector.js';
@@ -57,7 +58,7 @@ export class RecordBatch implements Iterable<Row> {
       const f = schema.fields[i]!;
       if (!equal(column.type, f.type)) throw new TypeError('Type mismatch for ' + f.name);
       if (column.length !== numRows) throw new RangeError('Column length mismatch for ' + f.name);
-      if (!f.nullable && column.nullCount) throw new TypeError('Null in required field ' + f.name);
+      validateRequired(column, f);
     });
   }
 

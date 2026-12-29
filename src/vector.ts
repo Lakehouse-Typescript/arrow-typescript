@@ -832,6 +832,17 @@ export interface VectorBuffers {
   children?: readonly Vector[];
 }
 
+// A map key can itself be run-end encoded. Inspect only the physical runs
+// intersecting the supplied entry slice, even for very long repeated keys.
+function hasNullKey(keys: Vector, first: number, end: number): boolean {
+  if (first >= end) return false;
+  if (typeof keys.type === 'object' && keys.type.kind === 'runEndEncoded') {
+    const ends = keys.children[0]!;
+    return hasNullKey(keys.children[1]!, runIndex(ends, keys.offset + first), runIndex(ends, keys.offset + end - 1) + 1);
+  }
+  return keys.nullCount > 0 && keys.slice(first, end).nullCount > 0;
+}
+
 /** Wrap an existing Arrow column without converting values through JS rows. */
 export function vectorFromBuffers<const T extends DataType>(type: T, input: VectorBuffers): Vector<T> {
   validateType(type);
@@ -894,7 +905,7 @@ export function vectorFromBuffers<const T extends DataType>(type: T, input: Vect
       const entries = children[0]!;
       if (entries.nullCount) throw new TypeError('Null Arrow map entry');
       const keys = entries.children[0]!;
-      if (keys.nullCount && keys.slice(entries.offset, entries.offset + entries.length).nullCount) {
+      if (hasNullKey(keys, entries.offset, entries.offset + entries.length)) {
         throw new TypeError('Null Arrow map key');
       }
     }
