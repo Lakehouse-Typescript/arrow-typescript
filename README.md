@@ -2,7 +2,7 @@
 
 Build Apache Arrow tables from typed columns in TypeScript or JavaScript. Exchange record batches between Node.js and browsers using Arrow IPC files and streams.
 
-Node.js 22.15+ · [`arrow-typescript` on npm](https://www.npmjs.com/package/arrow-typescript) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
+Node.js 22.15+ · [`arrow-typescript` on npm](https://www.npmjs.com/package/arrow-typescript) · [Quick start](#quick-start) · [Next step](#query-the-same-file-twice) · [Features](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
 ## Quick start
 
@@ -65,5 +65,9 @@ console.log(geometryRows(received)[0]?.id); // 9007199254740993n
 - [Select columns](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md#read-selected-columns) to decode just the fields you need.
 - [Read byte ranges](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md#read-an-ipc-file-by-byte-range) to fetch part of an IPC file from storage.
 - [Stream record batches](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md#stream-record-batches) to process data as it arrives.
+
+## Query the same file twice
+
+The [portable orders example](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/portable-orders.md) gives Velox and DataFusion the same IPC file and Substrait plan. Compare the ordered IDs across pages to check both engines read the same rows.
 
 [Column and IPC guide](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md) · [Iceberg scans](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md#read-iceberg-scans) · [Development](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md#development)
