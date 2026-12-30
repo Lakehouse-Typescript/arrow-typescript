@@ -1,8 +1,8 @@
 import { ChunkedVector } from './chunked.js';
-import { countValid } from './bitmap.js';
-import { isByteView, validateViews } from './byte-view.js';
+import { countValid } from './buffers/bitmap.js';
+import { isByteView, validateViews } from './buffers/byte-view.js';
 import { DictionaryVector } from './dictionary.js';
-import { decompress } from './compression.js';
+import { decompress } from './buffers/compression.js';
 import type { Compression, readLimits } from './ipc-options.js';
 import { check, size, view, type decodeMessage, type decodeSchema, type Meta } from './ipc-metadata.js';
 import { equal, field, intervalWidths, numericArrays, offsetWidth, physical, schema, type Field, type Schema } from './schema.js';

@@ -1,7 +1,7 @@
 import { dictionaryWriters } from './ipc-dictionary.js';
 import { validatePlainUnions } from './required.js';
-import { isByteView } from './byte-view.js';
-import { compress } from './compression.js';
+import { isByteView } from './buffers/byte-view.js';
+import { compress } from './buffers/compression.js';
 import { maxNestingDepth, type Compression, type IPCWriteOptions } from './ipc-options.js';
 import { byte, encode, int, long, references, short, string, structs, table } from './ipc-encode.js';
 import { equal, intervalUnits, units, type DataType, type Field, type Metadata, type Schema } from './schema.js';

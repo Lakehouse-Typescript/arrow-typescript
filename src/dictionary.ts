@@ -1,5 +1,5 @@
-import { aligned } from './alignment.js';
-import { bit } from './bitmap.js';
+import { aligned } from './buffers/alignment.js';
+import { bit } from './buffers/bitmap.js';
 import { DeferredVector } from './deferred.js';
 import { numericArrays, type DataType, type NumericType, type TypedArray, type ValueOf } from './schema.js';
 import { containsUnion, maskedValue } from './union.js';

@@ -1,7 +1,7 @@
 import { bit } from './bitmap.js';
-import type { DataType } from './schema.js';
+import type { DataType } from '../schema.js';
 import { byteLength, writeUtf8 } from './utf8.js';
-import type { Vector } from './vector.js';
+import type { Vector } from '../vector.js';
 
 export function isByteView(type: DataType): type is 'utf8View' | 'binaryView' {
   return type === 'utf8View' || type === 'binaryView';

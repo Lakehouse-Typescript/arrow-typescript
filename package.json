@@ -61,6 +61,12 @@
     "bench:columns": "npm run build && node benchmarks/columns.mjs",
     "bench:compact": "npm run build && node benchmarks/compact.mjs",
     "bench:iceberg": "npm run build && node benchmarks/iceberg.mjs",
-    "test:package": "node scripts/test-package.mjs"
+    "test:package": "node scripts/test-package.mjs",
+    "lint": "node scripts/lint.mjs",
+    "lint:folders": "node scripts/lint.mjs --folders",
+    "lint:code": "oxlint . --disable-nested-config --format unix"
+  },
+  "devDependencies": {
+    "oxlint": ">=1.95.0"
   }
 }

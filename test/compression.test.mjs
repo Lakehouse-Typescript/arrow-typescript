@@ -3,7 +3,7 @@ import test from 'node:test';
 import {
   readIPCStream, RecordBatch, Table, tableFromArrays, tableFromIPC, tableToIPC, writeIPCStream,
 } from 'arrow-typescript';
-import { decodeLZ4, encodeLZ4 } from '../dist/lz4.js';
+import { decodeLZ4, encodeLZ4 } from '../dist/buffers/lz4.js';
 
 const source = tableFromArrays({
   seq: Int32Array.from({ length: 45000 }, (_, i) => i % 29),

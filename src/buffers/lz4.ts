@@ -1,4 +1,4 @@
-import { check, view } from './ipc-metadata.js';
+import { check, view } from '../ipc-metadata.js';
 
 // LZ4 frames use seed-zero XXH32 for descriptor, block and content checksums.
 function checksum(bytes: Uint8Array) {

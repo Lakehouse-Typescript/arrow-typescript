@@ -1,6 +1,6 @@
-import { check, size, view } from './ipc-metadata.js';
+import { check, size, view } from '../ipc-metadata.js';
 import { decodeLZ4, encodeLZ4 } from './lz4.js';
-import type { Compression, IPCReadOptions, IPCWriteOptions } from './ipc-options.js';
+import type { Compression, IPCReadOptions, IPCWriteOptions } from '../ipc-options.js';
 
 interface Zlib {
   zstdCompressSync(data: Uint8Array): Uint8Array;

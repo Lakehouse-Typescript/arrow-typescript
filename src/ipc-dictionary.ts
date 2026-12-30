@@ -1,4 +1,4 @@
-import { bit } from './bitmap.js';
+import { bit } from './buffers/bitmap.js';
 import { DictionaryVector, indexData } from './dictionary.js';
 import type { Schema } from './schema.js';
 import type { RecordBatch } from './table.js';

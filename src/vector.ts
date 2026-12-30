@@ -1,8 +1,8 @@
-import { aligned } from './alignment.js';
-import { decodeUtf8, packBytes, Utf8Cache } from './utf8.js';
-import { appendBits, bit, countValid, setBit } from './bitmap.js';
-import { combineViews, isByteView, packViews, validateViews } from './byte-view.js';
-import { halfBits, halfNumber } from './float16.js';
+import { aligned } from './buffers/alignment.js';
+import { decodeUtf8, packBytes, Utf8Cache } from './buffers/utf8.js';
+import { appendBits, bit, countValid, setBit } from './buffers/bitmap.js';
+import { combineViews, isByteView, packViews, validateViews } from './buffers/byte-view.js';
+import { halfBits, halfNumber } from './buffers/float16.js';
 import { combineListViews, isListView, listViewBuffers, listViewRanges, listViewWidth, validateListView } from './list-view.js';
 import { buildRuns, combineRuns, runIndex, validateRuns } from './run-end.js';
 import { maskedUnionNull, maskedValue, unionChildById, unionLayout } from './union.js';

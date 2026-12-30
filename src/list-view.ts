@@ -1,4 +1,4 @@
-import { bit } from './bitmap.js';
+import { bit } from './buffers/bitmap.js';
 import type { DataType } from './schema.js';
 import type { Vector } from './vector.js';
 
