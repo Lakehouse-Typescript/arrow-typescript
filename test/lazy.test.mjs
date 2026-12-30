@@ -189,3 +189,47 @@ test('row materialization preserves prototype-like column names as own propertie
   assert.equal(Object.getPrototypeOf(row), Object.prototype);
   assert.deepEqual(row, { ['__proto__']: 1, constructor: 'x', toString: true });
 });
+
+test('nested dictionary slices count nulls and filter relative to each bitmap offset', () => {
+  for (const type of ['int8', 'uint8', 'int16', 'uint16', 'int32', 'uint32', 'int64', 'uint64']) {
+    for (const entries of [['a', 'b', 'a'], ['a', null, 'a']]) {
+      const values = vectorFromArray(entries);
+      const codes = Array.from({ length: 103 }, (_, i) => {
+        if (i % 19 === 7) { return null; }
+        return type.endsWith('64') ? BigInt(i % 3) : i % 3;
+      });
+      const indices = vectorFromArray(codes, type);
+      // The value in an invalid slot need not be a dictionary code.
+      const width = indices.buffers[1].length / indices.length;
+      indices.buffers[1].fill(255, 7 * width, 8 * width);
+      const source = new DictionaryVector(indices, values);
+      const input = codes.map(code => code === null ? null : entries[Number(code)]);
+      for (let offset = 0; offset < 8; offset++) {
+        const sliced = source.slice(1, -1).slice(offset, -3);
+        const expected = input.slice(1, -1).slice(offset, -3);
+        assert.equal(sliced.nullCount, expected.filter(x => x === null).length);
+        assert.deepEqual(sliced.toArray(), expected);
+        for (const needle of [null, 'a', 'b', 'absent']) {
+          const positions = expected.flatMap((v, i) => v === needle ? [i] : []);
+          assert.deepEqual([...sliced.indicesOf(needle)], positions);
+        }
+      }
+    }
+  }
+});
+
+test('dictionary filters keep scanning for a late null index after seeing every code', () => {
+  const type = struct([field('name', 'utf8')]);
+  const values = vectorFromArray([{ name: 'a' }, { name: 'b' }], type);
+  const v = new DictionaryVector(vectorFromArray([0, 1, 0, null, 1], 'int32'), values);
+  assert.deepEqual([...v.indicesOf(null)], [3]);
+  assert.deepEqual([...v.indicesOf({ name: 'absent' })], []);
+  assert.deepEqual([...dictionaryFromArray([null, null]).indicesOf(null)], [0, 1]);
+});
+
+test('32-bit index validation rejects negative and oversized codes in valid slots', () => {
+  const values = vectorFromArray(['one', 'two']);
+  for (const codes of [Int32Array.of(-1), Int32Array.of(2), Uint32Array.of(0xffffffff)]) {
+    assert.throws(() => new DictionaryVector(vectorFromArray(codes), values), /bounds/);
+  }
+});

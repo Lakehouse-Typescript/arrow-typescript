@@ -17,12 +17,26 @@ export function indexData(indices: Vector): TypedArray {
   return new Ctor(bytes.buffer, start, indices.length);
 }
 
+// Only code generated here or sliced from a validated vector can skip the
+// range check. Keep this marker private to the module.
+const checkedCodes = Symbol();
+
 // Validate codes once, without expanding the values or allocating a row array.
 // Null slots may contain arbitrary bits, including out-of-range codes.
 function validateCodes(codes: TypedArray, indices: Vector, values: Vector) {
   let nulls = indices.nullCount;
   const limit = values.length;
   const nullable = values.nullCount > 0;
+  // A single unsigned comparison covers negative and oversized 32-bit codes.
+  // For wider dictionaries a negative signed code could wrap into range.
+  if (!nullable && limit <= 0x80000000 && (codes instanceof Int32Array || codes instanceof Uint32Array)) {
+    for (let i = 0; i < codes.length; i++) {
+      if ((codes[i]! >>> 0) >= limit && indices.isValid(i)) {
+        throw new RangeError('Invalid Arrow IPC: dictionary index out of bounds');
+      }
+    }
+    return nulls;
+  }
   for (let i = 0; i < codes.length; i++) {
     const code = Number(codes[i]);
     if (code < 0 || code >= limit) {
@@ -32,6 +46,23 @@ function validateCodes(codes: TypedArray, indices: Vector, values: Vector) {
     if (nullable && !values.isValid(code) && indices.isValid(i)) nulls++;
   }
   return nulls;
+}
+
+function nullPositions(indices: Vector) {
+  const rows = new Uint32Array(indices.nullCount);
+  if (!rows.length) { return rows; }
+  const valid = indices.buffers[0]!;
+  const start = indices.offset, end = start + indices.length;
+  let count = 0;
+  for (let i = start; i < end;) {
+    if (!(i & 7) && valid[i >>> 3] === 255) {
+      i += 8;
+      continue;
+    }
+    if (!bit(valid, i)) { rows[count++] = i - start; }
+    i++;
+  }
+  return rows;
 }
 
 // get() creates fresh byte views, lists, map entries and structs on each read.
@@ -61,9 +92,10 @@ export class DictionaryVector<T extends DataType = DataType> extends DeferredVec
   private readonly validity: Uint8Array | undefined;
   private readonly strings: (string | undefined)[] | undefined;
 
-  constructor(indices: Vector, dictionary: Vector<T>) {
+  constructor(indices: Vector, dictionary: Vector<T>, checked?: typeof checkedCodes) {
     const codes = indexData(indices);
-    super(dictionary.type, indices.length, validateCodes(codes, indices, dictionary));
+    super(dictionary.type, indices.length, checked === checkedCodes
+      ? indices.nullCount : validateCodes(codes, indices, dictionary));
     this.indices = indices;
     this.codes = codes;
     this.dictionary = dictionary;
@@ -93,20 +125,28 @@ export class DictionaryVector<T extends DataType = DataType> extends DeferredVec
   }
 
   override slice(start = 0, end = this.length): DictionaryVector<T> {
-    return new DictionaryVector(this.indices.slice(start, end), this.dictionary);
+    // If the parent references a null entry, recount those references for
+    // the slice. Otherwise the sliced index bitmap gives the exact count.
+    const checked = this.nullCount === this.indices.nullCount ? checkedCodes : undefined;
+    return new DictionaryVector(this.indices.slice(start, end), this.dictionary, checked);
   }
 
   /** Return matching row positions. Every dictionary entry is compared at most once. */
   indicesOf(value: ValueOf<T> | null): Uint32Array {
+    // Scalar nulls come entirely from the indices when no referenced entry
+    // is null. Skip whole valid bytes and allocate only the matching rows.
+    if (value === null && typeof this.type === 'string' && this.nullCount === this.indices.nullCount) {
+      return nullPositions(this.indices);
+    }
     // A short slice can reference just a few values in a large shared dictionary.
     // Cache comparisons on demand, leaving unreferenced entries untouched.
     const dense = this.dictionary.length <= this.length * 16 ? new Uint8Array(this.dictionary.length) : undefined;
     const sparse = dense ? undefined : new Map<number, number>();
-    const rows = new Uint32Array(this.length);
+    let rows: Uint32Array | undefined;
     let count = 0, i = 0, unseen = this.dictionary.length;
     for (; i < this.length && unseen; i++) {
       if (this.validity && !bit(this.validity, this.indices.offset + i)) {
-        if (value === null) rows[count++] = i;
+        if (value === null) { (rows ??= new Uint32Array(this.length))[count++] = i; }
         continue;
       }
       const code = Number(this.codes[i]);
@@ -117,14 +157,15 @@ export class DictionaryVector<T extends DataType = DataType> extends DeferredVec
         if (dense) dense[code] = match;
         else sparse!.set(code, match);
       }
-      if (match === 2) rows[count++] = i;
+      if (match === 2) { (rows ??= new Uint32Array(this.length))[count++] = i; }
     }
-    // Once every code is known, a dense scan needs just the byte lookup.
-    if (dense) {
-      for (; i < this.length; i++) {
-        const valid = !this.validity || bit(this.validity, this.indices.offset + i);
-        if (valid ? dense[Number(this.codes[i])] === 2 : value === null) rows[count++] = i;
-      }
+    // Once every code is known, a missing value cannot match a later row.
+    if (!rows) { return value === null ? nullPositions(this.indices) : new Uint32Array(); }
+    // Sparse lookups have more dictionary entries than rows, so only a
+    // dense lookup can have exhausted the dictionary before the last row.
+    for (; i < this.length; i++) {
+      const valid = !this.validity || bit(this.validity, this.indices.offset + i);
+      if (valid ? dense![Number(this.codes[i])] === 2 : value === null) { rows[count++] = i; }
     }
     // Let small results release the full-size scratch buffer.
     return count * 4 < rows.length ? rows.slice(0, count) : rows.subarray(0, count);
@@ -175,5 +216,5 @@ export function dictionaryFromArray(values: readonly (string | null | undefined)
   const indices = makeVector('uint32', {
     length: codes.length, nullCount, buffers: [validity ?? new Uint8Array(), new Uint8Array(codes.buffer)], children: [],
   });
-  return new DictionaryVector(indices, vectorFromArray(distinct, 'utf8'));
+  return new DictionaryVector(indices, vectorFromArray(distinct, 'utf8'), checkedCodes);
 }

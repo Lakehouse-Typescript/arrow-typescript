@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { compare, engines, measure, reference } from './runner.mjs';
+import { compare, engines, reference } from './runner.mjs';
 
 const chunks = Array.from({ length: 10 }, (_, i) => Int32Array.from({ length: 100000 }, (_, j) => i * 100000 + j));
 const tables = new Map();
@@ -46,9 +46,15 @@ for (const format of ['stream', 'file']) {
   });
 }
 
-for (const kind of ['repeated', 'unique', 'unicode']) {
-  const data = Array.from({ length: 100000 }, (_, i) => i % 17 === 0 ? null :
-    kind === 'repeated' ? 'city-' + (i % 20) : kind === 'unique' ? 'customer-' + i : '東京🌲-' + (i % 100));
+const labels = {
+  repeated: i => 'city-' + (i % 20),
+  unique: i => 'customer-' + i,
+  unicode: i => '東京🌲-' + (i % 100),
+  // Same prefix, suffix and length. Only the middle distinguishes these labels.
+  region: i => 'region-' + (10 + i % 12) + '-prod',
+};
+for (const [kind, label] of Object.entries(labels)) {
+  const data = Array.from({ length: 100000 }, (_, i) => i % 17 === 0 ? null : label(i));
   compare('utf8/build-' + kind, (lib, key) => {
     const type = key === 'apache' ? new lib.Utf8() : 'utf8';
     const build = () => lib.vectorFromArray(data, type);
@@ -89,20 +95,29 @@ for (const type of ['int32', 'bool']) {
 
 const lookup = Array.from({ length: 100000 }, (_, i) => i % 17 === 0 ? null : 'city-' + i % 20);
 const bytes = reference.tableToIPC(reference.tableFromArrays({ city: lookup }));
-const matching = lookup.flatMap((v, i) => v === 'city-4' ? [i] : []);
-const operations = {};
-for (const [key, lib] of Object.entries(engines)) {
-  const city = lib.tableFromIPC(bytes).getChild('city');
-  const filter = city.indicesOf ? () => city.indicesOf('city-4') : () => {
-    const out = new Uint32Array(city.length);
-    let count = 0;
-    for (let i = 0; i < city.length; i++) if (city.get(i) === 'city-4') out[count++] = i;
-    return out.subarray(0, count);
-  };
-  assert.deepEqual([...filter()], matching);
-  operations[key] = () => filter().length;
+for (const [name, needle] of [['equality-filter', 'city-4'], ['absent-filter', 'city-99'], ['null-filter', null]]) {
+  const matching = lookup.flatMap((v, i) => v === needle ? [i] : []);
+  compare('dictionary/' + name, lib => {
+    const city = lib.tableFromIPC(bytes).getChild('city');
+    const filter = city.indicesOf ? () => city.indicesOf(needle) : () => {
+      const out = new Uint32Array(city.length);
+      let count = 0;
+      for (let i = 0; i < city.length; i++) { if (city.get(i) === needle) { out[count++] = i; } }
+      return out.subarray(0, count);
+    };
+    assert.deepEqual([...filter()], matching);
+    return () => filter().length;
+  }, 5);
 }
-measure('dictionary/equality-filter', operations);
+compare('dictionary/wide-slice', lib => {
+  const city = lib.tableFromIPC(bytes).getChild('city');
+  const slice = () => city.slice(3, city.length - 7);
+  assert.deepEqual([...slice()], lookup.slice(3, -7));
+  return () => {
+    const part = slice();
+    return part.nullCount + part.get(0).length;
+  };
+}, 50);
 
 const file = reference.tableToIPC(tables.get(reference), 'file');
 compare('int32/open-file-last-batch', (lib, key) => {

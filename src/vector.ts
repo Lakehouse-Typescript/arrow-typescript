@@ -26,11 +26,11 @@ export function bytesOf(array: ArrayBufferView): Uint8Array {
   return new Uint8Array(array.buffer, array.byteOffset, array.byteLength);
 }
 
-function infer(values: Values): DataType {
+function infer(values: Values, sample?: unknown): DataType {
   for (const [type, Ctor] of Object.entries(numericArrays)) {
     if (values instanceof Ctor) return type as NumericType;
   }
-  const sample = (values as readonly unknown[]).find(v => v != null);
+  if (sample === undefined) { sample = (values as readonly unknown[]).find(v => v != null); }
   if (sample == null) return 'null';
   if (typeof sample === 'boolean') return 'bool';
   if (typeof sample === 'string') return 'utf8';
@@ -164,9 +164,6 @@ function build(type: DataType, values: Values): Layout {
     buffers.push(bits);
   } else if (isByteView(type)) {
     packViews(buffers, values, type === 'utf8View');
-  } else if (typeof type === 'string' && offsetWidth(type)) {
-    const { offsets, data } = packBytes(values, type === 'utf8' || type === 'largeUtf8', offsetWidth(type) === 8);
-    buffers.push(bytesOf(offsets), data);
   } else if (typeof type === 'object') {
     switch (type.kind) {
       case 'list': case 'largeList': case 'listView': case 'largeListView': case 'fixedSizeList': case 'map': {
@@ -696,15 +693,16 @@ class Utf8Vector<T extends DataType> extends Vector<T> {
   #cache?: Utf8Cache | null;
 
   override get(index: number): ValueOf<T> | null {
-    if (!this.isValid(index)) return null;
+    if (!Number.isInteger(index) || index < 0 || index >= this.length) { return null; }
     const i = this.offset + index;
+    if (this.nullCount && !bit(this.buffers[0]!, i)) { return null; }
     const start = Number(this.offsets![i]), end = Number(this.offsets![i + 1]);
     const data = this.buffers[2]!;
     const length = end - start;
     if (length >= 4 && length <= Utf8Cache.maxLength && this.length >= 128 && this.#cache !== null) {
       // Wait for a scan, then keep the cache only if at least one in eight
       // of the first 256 probes reuses a decoded string.
-      if (++this.#reads === 8) this.#cache = new Utf8Cache();
+      if (++this.#reads === 8) { this.#cache = new Utf8Cache(data); }
       if (this.#reads === 8 + 256 && this.#cache && this.#cache.hits < 32) this.#cache = null;
       if (this.#cache) return this.#cache.read(data, start, end) as ValueOf<T>;
     }
@@ -790,8 +788,29 @@ export function vectorFromArray<A extends Values>(values: A): Vector<InferredTyp
 export function vectorFromArray(values: Values, type?: DataType): Vector {
   if (!Array.isArray(values) && !(ArrayBuffer.isView(values) && 'length' in values)) throw new TypeError('Expected array or typed array');
   if (values.length > 0x7fffffff) throw new RangeError('Arrow vector exceeds int32 length');
-  if (type === undefined) type = infer(values);
+  // Pass the first non-null value through to the byte builder. Accessors may
+  // return different values if read again after inferring the column type.
+  let sample: { index: number; value: unknown } | undefined;
+  if (type === undefined && Array.isArray(values)) {
+    for (let i = 0; i < values.length; i++) {
+      const value = values[i];
+      if (value != null) {
+        sample = { index: i, value };
+        break;
+      }
+    }
+    if (!sample) {
+      return makeVector('null', { length: values.length, nullCount: values.length, buffers: [], children: [] });
+    }
+    type = infer(values, sample.value);
+  } else if (type === undefined) { type = infer(values); }
+  else if (Array.isArray(values) && isByteView(type)) { values = values.slice(); }
   validateType(type);
+  if (typeof type === 'string' && offsetWidth(type)) {
+    const { valid, nullCount, offsets, data } = packBytes(values, type === 'utf8' || type === 'largeUtf8',
+      offsetWidth(type) === 8, sample);
+    return makeVector(type, { length: values.length, nullCount, buffers: [valid, bytesOf(offsets), data], children: [] });
+  }
   return makeVector(type, build(type, values));
 }
 

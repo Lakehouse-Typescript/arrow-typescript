@@ -158,3 +158,81 @@ test('a partial encodeInto result preserves the rest of each long string', t => 
     assert.deepEqual(tableFromIPC(tableToIPC(table)).getChild('text').toArray(), values);
   }
 });
+
+test('frozen dictionary and multi-batch columns allow reads and lazy compaction', () => {
+  const left = Object.freeze(dictionaryFromArray(['Hanoi', null]));
+  const right = Object.freeze(dictionaryFromArray(['Berlin', '東京']));
+  const table = tableFromArrays({ city: left }).concat(tableFromArrays({ city: right }));
+  const city = Object.freeze(table.getChild('city'));
+  assert.equal(city.get(2), 'Berlin');
+  assert.equal(city.isValid(1), false);
+  assert.deepEqual(city.slice(1, 3).toArray(), [null, 'Berlin']);
+  assert.deepEqual(city.toArray(), ['Hanoi', null, 'Berlin', '東京']);
+  assert.deepEqual(city.compact().toArray(), city.toArray());
+  assert.equal(city.compact(), city.compact());
+  assert.equal(left.buffers, left.compact().buffers);
+  assert.deepEqual(tableFromIPC(tableToIPC(table)).toArray(), table.toArray());
+});
+
+test('byte columns use the same values for inference, validity, sizing and encoding', () => {
+  for (const type of [undefined, 'utf8', 'largeUtf8', 'utf8View', 'binary', 'largeBinary', 'binaryView']) {
+    const binary = type === 'binary' || type === 'largeBinary' || type === 'binaryView';
+    const convert = text => binary && text !== null ? new TextEncoder().encode(text) : text;
+    const expected = [null, 'ñ', '東京'.repeat(8), '', null, 'last'].map(convert);
+    const reads = expected.map(() => 0);
+    const values = expected.slice();
+    expected.forEach((value, i) => Object.defineProperty(values, i, {
+      get() { return reads[i]++ === 0 ? value : convert('😀'); },
+    }));
+    const column = vectorFromArray(values, type);
+    assert.deepEqual(column.toArray(), expected);
+    assert.equal(column.nullCount, 2);
+    assert.deepEqual(reads, expected.map(() => 1));
+    const ipc = tableToIPC(tableFromArrays({ column }));
+    assert.deepEqual(tableFromIPC(ipc).getChild('column').toArray(), expected);
+  }
+});
+
+test('UTF-8 cache hits validate every byte across unaligned word and stride boundaries', () => {
+  for (const size of [4, 5, 7, 8, 9, 12, 13, 15, 16, 17, 31, 32, 33, 63, 64]) {
+    const data = new Uint8Array(128 * size + 3).fill(97).subarray(3);
+    const valueOffsets = Int32Array.from({ length: 129 }, (_, i) => i * size);
+    const column = vectorFromUtf8({ valueOffsets, data });
+    const expected = 'a'.repeat(size);
+    for (let i = 0; i < 16; i++) { assert.equal(column.get(i), expected); }
+    for (let j = 0; j < size; j++) {
+      data[j] = 0xff;
+      assert.throws(() => column.get(0), TypeError);
+      data[j] = 97;
+      assert.equal(column.get(0), expected);
+    }
+  }
+});
+
+test('UTF-8 builders preserve boundaries across pages, long strings and nulls', () => {
+  const samples = ['a'.repeat(64), '名'.repeat(64), 'x'.repeat(65), '🌲'.repeat(33), null,
+    '東京', '', '\ud800', '\udc00', '\ufeff', 'x'.repeat(7)];
+  const input = Array.from({ length: 4097 }, (_, i) => samples[i % samples.length]);
+  input.splice(3000, 0, '🥭'.repeat(40000));
+  const chunks = input.map(s => Buffer.from(s ?? ''));
+  const bytes = new Uint8Array(Buffer.concat(chunks));
+  const expected = input.map(s => s === null ? null : Buffer.from(s).toString());
+  for (const type of ['utf8', 'largeUtf8']) {
+    const v = vectorFromArray(input, type);
+    assert.deepEqual(v.buffers[2], bytes);
+    assert.deepEqual(v.toArray(), expected);
+    assert.deepEqual(tableFromIPC(tableToIPC(tableFromArrays({ v }), 'file')).getChild('v').toArray(), expected);
+  }
+});
+
+test('inference reads all-null and binary array accessors only once', () => {
+  for (const item of [null, new Uint8Array([5, 9, 255])]) {
+    let reads = 0;
+    const input = [null, item];
+    Object.defineProperty(input, 1, { get() { return reads++ === 0 ? item : 'changed'; } });
+    const v = vectorFromArray(input);
+    assert.equal(v.type, item === null ? 'null' : 'binary');
+    assert.deepEqual(v.toArray(), [null, item]);
+    assert.equal(reads, 1);
+  }
+});

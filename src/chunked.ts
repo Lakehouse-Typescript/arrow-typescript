@@ -5,7 +5,7 @@ import { sliceBounds, Vector } from './vector.js';
 export class ChunkedVector<T extends DataType = DataType> extends DeferredVector<T> {
   readonly chunks: readonly Vector<T>[];
   private readonly ends: number[];
-  private last = 0;
+  #last = 0;
 
   constructor(type: T, chunks: readonly Vector<T>[]) {
     let length = 0, nulls = 0;
@@ -26,15 +26,16 @@ export class ChunkedVector<T extends DataType = DataType> extends DeferredVector
   }
 
   private locate(index: number): number {
-    let i = this.last;
+    let i = this.#last;
     if (index < this.ends[i]! && (i === 0 || index >= this.ends[i - 1]!)) return i;
+    if (index === this.ends[i]) { return this.#last = i + 1; }
     let lo = 0, hi = this.ends.length;
     while (lo < hi) {
       i = Math.floor((lo + hi) / 2);
       if (index < this.ends[i]!) hi = i;
       else lo = i + 1;
     }
-    return this.last = lo;
+    return this.#last = lo;
   }
 
   override get(index: number): ValueOf<T> | null {
@@ -66,6 +67,15 @@ export class ChunkedVector<T extends DataType = DataType> extends DeferredVector
   protected materialize(): Vector<T> {
     if (this.chunks.length === 1) return this.chunks[0]!.compact();
     return Vector.concat(this.type, this.chunks);
+  }
+
+  override toArray(): (ValueOf<T> | null)[] {
+    const values = new Array<ValueOf<T> | null>(this.length);
+    let row = 0;
+    for (const chunk of this.chunks) {
+      for (let i = 0; i < chunk.length; i++) { values[row++] = chunk.get(i); }
+    }
+    return values;
   }
 
   override *[Symbol.iterator](): IterableIterator<ValueOf<T> | null> {
