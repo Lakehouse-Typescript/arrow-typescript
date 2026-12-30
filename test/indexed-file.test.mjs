@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  dictionaryFromArray, openIPCFile, openIPCFileAsync, readIPCStream, Table, tableFromArrays, tableFromIPC, tableToIPC,
+  dictionaryFromArray, openIPCFile, openIPCFileAsync, openIPCRangeStream, readIPCStream, Table, tableFromArrays, tableFromIPC, tableToIPC,
 } from 'arrow-typescript';
 import { fileBlocks } from '../dist/ipc-file.js';
 import { readLimits } from '../dist/ipc-options.js';
@@ -43,6 +43,9 @@ test('dictionary replacement is valid in streams but rejected even for skipped f
 
   const source = { size: bytes.length, readAt: (offset, length) => bytes.subarray(offset, offset + length) };
   for (const columns of [undefined, ['city'], []]) {
+    const ranged = await openIPCRangeStream(stream, { columns });
+    const selected = await Array.fromAsync(ranged.batches);
+    assert.deepEqual(selected.flatMap(b => b.toArray()), (columns ? input.select(columns) : input).toArray());
     assert.throws(() => tableFromIPC(bytes, { columns }), /dictionary replacement/);
     assert.throws(() => openIPCFile(bytes, { columns }), /dictionary replacement/);
     await assert.rejects(openIPCFileAsync(source, { columns }), /dictionary replacement/);

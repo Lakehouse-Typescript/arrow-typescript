@@ -23,10 +23,12 @@ export interface IPCReadRangeSource {
 export type RangeSource = IPCReadRangeSource;
 export type IPCFileInput = Uint8Array | ArrayBuffer | IPCRangeSource | IPCReadRangeSource;
 export interface IPCFileReadOptions extends IPCReadOptions {
-    /** Cancels opening and subsequent reads from this file. */
+    /** Cancels opening and subsequent reads from this source. */
     signal?: AbortSignal;
-    /** Maximum simultaneous readAt calls across this file, including concurrent batches. Defaults to 4. */
+    /** Maximum simultaneous range requests across this source, including concurrent batches. Defaults to 4. */
     maxConcurrentReads?: number;
+    /** Limit on encoded bytes fetched per record or dictionary batch, including coalesced padding. Defaults to maxBodyBytes. */
+    maxProjectedBytes?: number;
 }
 export interface AsyncIPCFile extends Omit<IPCFile, 'readBatch'> {
     readBatch(index: number): Promise<RecordBatch>;
@@ -46,6 +48,13 @@ export interface AsyncIPCStream {
     /** Release the input early, for example after inspecting the schema. */
     close(): Promise<void>;
 }
+export type IPCRangeStreamReadOptions = IPCStreamReadOptions & IPCFileReadOptions;
+export interface AsyncIPCRangeStream extends AsyncIPCStream {
+    /** All source fields, even for a count-only projection. */
+    readonly sourceSchema: Schema;
+}
+/** Read a finite IPC stream from storage by range, skipping unselected buffers. */
+export declare function openIPCRangeStream(input: IPCFileInput, options?: IPCRangeStreamReadOptions): Promise<AsyncIPCRangeStream>;
 type StreamInput = AsyncIterable<Uint8Array> | Iterable<Uint8Array>;
 /** Open one finite stream. Exhaust batches to verify the end of the transport. */
 export declare function openIPCStream(source: StreamInput, options?: IPCStreamReadOptions): Promise<AsyncIPCStream>;

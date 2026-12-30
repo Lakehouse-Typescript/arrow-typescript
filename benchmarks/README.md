@@ -109,6 +109,15 @@ The benchmark compares every selected value before timing and reports bytes
 requested, logical read calls, median and p95. Local timings include filesystem
 caching. Remote storage latency and per-request charges can change the tradeoff.
 
+## Reading stored streams
+
+Run `RUNS=21 npm run bench:ranges -- --stream` to scan all eight batches of
+the same wide table in IPC stream format. `fullStream` transfers the entire
+object in one request and projects two columns during decoding. `ranges`
+uses `openIPCRangeStream` to read just the headers and those two columns.
+`counts` reads only headers and checks every batch's row count. Compare
+request counts and bytes alongside timings for each compression codec.
+
 ## Parallel range reads
 
 Run `RUNS=21 npm run bench:range-concurrency` to compare one and four

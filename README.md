@@ -64,6 +64,7 @@ console.log(geometryRows(received)[0]?.id); // 9007199254740993n
 - [Use Zstandard in a browser or Worker](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md#use-zstandard-in-a-browser-or-worker) with a codec supplied by your app.
 - [Select columns](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md#read-selected-columns) to decode just the fields you need.
 - [Read byte ranges](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md#read-an-ipc-file-by-byte-range) to fetch part of an IPC file from storage.
+- [Scan a stored stream](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md#read-a-stored-ipc-stream-by-byte-range) to count rows or fetch selected column buffers.
 - [Stream record batches](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md#stream-record-batches) to process data as it arrives.
 
 ## Query the same file twice

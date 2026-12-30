@@ -10,7 +10,8 @@ export {
   type Columns, type Row,
 } from './table.js';
 export {
-  openIPCFile, openIPCFileAsync, openIPCStream, readIPCStream, tableFromIPC,
+  openIPCFile, openIPCFileAsync, openIPCRangeStream, openIPCStream, readIPCStream, tableFromIPC,
+  type AsyncIPCRangeStream, type IPCRangeStreamReadOptions,
   type AsyncIPCStream, type IPCStreamReadOptions, type IPCFileInput, type RangeSource,
   type IPCFile, type AsyncIPCFile, type IPCRangeSource, type IPCReadRangeSource, type IPCFileReadOptions,
 } from './ipc-read.js';

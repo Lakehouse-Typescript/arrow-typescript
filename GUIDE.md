@@ -151,8 +151,9 @@ file bytes. Each call decodes the requested batch. `tableFromIPC` reads all batc
 
 ## Read selected columns
 
-Pass `columns` to `tableFromIPC`, `openIPCFile`, `openIPCFileAsync`, `openIPCStream`, `readIPCStream`, or
-`createIPCMessageReader` to decode just the top-level fields you need.
+Pass `columns` to `tableFromIPC`, `openIPCFile`, `openIPCFileAsync`,
+`openIPCRangeStream`, `openIPCStream`, `readIPCStream`, or `createIPCMessageReader`
+to decode just the top-level fields you need.
 The output follows the requested order and keeps field, schema, batch, and
 file metadata. Use unique field names from the source schema. Each selected
 nested field includes its full subtree.
@@ -171,9 +172,9 @@ Projection skips decompression, value checks, and dictionary construction for
 unused columns. The reader checks message framing, field lengths, and buffer
 ranges across the batch. Use the default full read to validate every column.
 The encoded body limit applies to the entire message. The decoded byte limit
-applies to the buffers read in each record or dictionary batch. Streaming
-still transfers the entire encoded message. For fragmented input, `readIPCStream`
-skips unused bytes as they arrive and assembles only the selected buffer ranges.
+applies to the buffers read in each record or dictionary batch. For live
+streams, `readIPCStream` consumes the entire encoded message and assembles
+only the selected buffer ranges as chunks arrive.
 Contiguous buffers can share the memory of an input chunk.
 
 ## Read an IPC file by byte range
@@ -222,6 +223,43 @@ the inclusive end offset is `offset + length - 1`. Pin all requests to one
 file version and keep returned bytes immutable. The reader may issue concurrent
 requests and retain views of the returned bytes. You own the source and can
 close it after all reads finish.
+
+## Read a stored IPC stream by byte range
+
+Use `openIPCRangeStream` with the same stable source as `openIPCFileAsync`.
+Opening reads the schema. `sourceSchema` describes every field, and `schema`
+describes the projected batches. Each step through `batches` follows the
+next message headers in order, applies dictionary updates and fetches the
+selected buffers. Use `columns: []` for a header-only row count.
+
+```ts
+import { openIPCRangeStream, tableFromArrays, tableToIPC } from 'arrow-typescript';
+
+const bytes = tableToIPC(tableFromArrays({ id: Int32Array.of(1, 2), notes: ['a', 'b'] }));
+const source = {
+  size: bytes.length,
+  readRange: (offset: number, length: number) => bytes.subarray(offset, offset + length),
+};
+const stream = await openIPCRangeStream(source, { columns: [], maxProjectedBytes: 0 });
+console.log(stream.sourceSchema.fields.map(field => field.name)); // ['id', 'notes']
+let rows = 0;
+for await (const batch of stream.batches) rows += batch.numRows;
+console.log(rows); // 2
+
+const ids = await openIPCRangeStream(source, { columns: ['id'] });
+for await (const batch of ids.batches) console.log(batch.get(0)); // { id: 1 }
+```
+
+Exhaust `batches` to check framing through the end of the stored stream. Set
+`requireEndMarker: true` to require an explicit end marker. Call `close()`
+to stop early, or pass a `signal` to cancel pending reads. You own the source.
+
+Both range readers accept `maxProjectedBytes` to cap encoded body bytes
+fetched per record or dictionary batch, including alignment padding between
+combined buffers. They check the total before issuing body requests. The
+default is `maxBodyBytes`, which limits the full encoded body declared in
+each header. `maxMetadataBytes` limits each header or footer separately,
+and `maxDecodedBytes` limits the sum of decoded buffer sizes per batch.
 
 ## Stream record batches
 
@@ -459,7 +497,7 @@ requests run at once across batches.
 
 ```sh
 npm run build
-node --test test/range-file.test.mjs
+node --test test/range-file.test.mjs test/range-stream.test.mjs
 ```
 
 Licensed under Apache-2.0.

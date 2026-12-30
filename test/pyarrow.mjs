@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  Table, RecordBatch, tableFromArrays, decimal, field, fixedSizeList, interval, largeList, list, mapType, openIPCFileAsync,
+  Table, RecordBatch, tableFromArrays, decimal, field, fixedSizeList, interval, largeList, list, mapType, openIPCFileAsync, openIPCRangeStream,
   largeListView, listView, runEndEncoded, schema, struct, tableFromIPC, tableFromRows, tableToIPC, timestamp, union,
   Vector, vectorFromArray, vectorFromBuffers,
 } from 'arrow-typescript';
@@ -140,8 +140,15 @@ try {
     ['py', ['medium', 'tags', 'at', 'id']], ['py', ['offset', 'id']], ['nested', ['details']], ['nested', ['id']],
     ['v4', ['pairs', 'choice']], ['v5', ['pairs']], ['dict', ['label']], ['py.lz4', ['repeated']], ['py.zstd', ['tiny']],
   ]) {
+    const streamBytes = readFileSync(join(dir, name + '.stream'));
+    const stream = await openIPCRangeStream({
+      size: streamBytes.length, readRange: (offset, length) => streamBytes.subarray(offset, offset + length),
+    }, { columns, requireEndMarker: true });
+    const batches = await Array.fromAsync(stream.batches);
     const bytes = readFileSync(join(dir, name + '.file'));
     const expected = tableFromIPC(bytes, { columns });
+    assert.deepEqual(stream.schema, expected.schema);
+    assert.equal(batches.length, expected.batches.length);
     const file = await openIPCFileAsync({
       size: bytes.length, readAt: (offset, length) => bytes.subarray(offset, offset + length),
     }, { columns });
@@ -151,7 +158,12 @@ try {
     for (let i = file.numRecordBatches - 1; i >= 0; --i) {
       const batch = await file.readBatch(i);
       assert.deepEqual(batch.metadata, expected.batches[i].metadata);
-      for (const name of columns) assert.deepEqual(batch.getChild(name).toArray(), expected.batches[i].getChild(name).toArray());
+      assert.deepEqual(batches[i].metadata, batch.metadata);
+      for (const name of columns) {
+        const values = expected.batches[i].getChild(name).toArray();
+        assert.deepEqual(batch.getChild(name).toArray(), values);
+        assert.deepEqual(batches[i].getChild(name).toArray(), values);
+      }
     }
   }
   console.log('PyArrow file and stream interoperability passed in both directions.');

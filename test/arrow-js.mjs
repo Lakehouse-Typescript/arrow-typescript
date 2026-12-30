@@ -3,7 +3,8 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import {
-  dictionaryFromArray, tableFromArrays, field, interval, list, schema, struct, tableFromIPC, tableFromRows, tableToIPC, vectorFromArray,
+  dictionaryFromArray, tableFromArrays, field, interval, list, openIPCFileAsync, openIPCRangeStream, schema, struct,
+  tableFromIPC, tableFromRows, tableToIPC, vectorFromArray,
 } from 'arrow-typescript';
 
 const arrow = await import(process.env.ARROW_JS ? pathToFileURL(process.env.ARROW_JS).href : 'apache-arrow');
@@ -57,13 +58,20 @@ for (const format of ['file', 'stream']) {
     assert.deepEqual([...column], ['a', null, 'b', 'b', 'c', 'a']);
   });
 
-  test(format + ' reads Apache Arrow JS dictionaries and signed integers', () => {
+  test(format + ' reads Apache Arrow JS dictionaries and signed integers', async () => {
     const input = arrow.tableFromArrays({ text: ['b', 'a', null, 'b'], n: new Int32Array([1, -2, 3, 4]) });
     assert.equal(arrow.DataType.isDictionary(input.getChild('text').type), true);
     const bytes = arrow.tableToIPC(input, format);
     const table = tableFromIPC(bytes);
-    assert.deepEqual(tableFromIPC(bytes, { columns: ['n'] }).toArray(), table.select(['n']).toArray());
-    assert.deepEqual(tableFromIPC(bytes, { columns: ['text'] }).toArray(), table.select(['text']).toArray());
+    for (const columns of [['n'], ['text'], []]) {
+      const expected = table.select(columns).toArray();
+      assert.deepEqual(tableFromIPC(bytes, { columns }).toArray(), expected);
+      const source = { size: bytes.length, readAt: (offset, length) => bytes.subarray(offset, offset + length) };
+      const batches = format === 'stream'
+        ? await Array.fromAsync((await openIPCRangeStream(source, { columns })).batches)
+        : [await (await openIPCFileAsync(source, { columns })).readBatch(0)];
+      assert.deepEqual(batches.flatMap(batch => batch.toArray()), expected);
+    }
     assert.deepEqual(table.getChild('text').toArray(), ['b', 'a', null, 'b']);
     assert.deepEqual(table.getChild('n').toArray(), [1, -2, 3, 4]);
   });

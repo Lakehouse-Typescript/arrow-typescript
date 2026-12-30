@@ -2,10 +2,15 @@ import assert from 'node:assert/strict';
 import { mkdtemp, open, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { openIPCFile, openIPCFileAsync, tableFromArrays, tableToIPC } from 'arrow-typescript';
+import {
+  openIPCFile, openIPCFileAsync, openIPCRangeStream, tableFromArrays, tableFromIPC, tableToIPC,
+} from 'arrow-typescript';
 
+const stream = process.argv.includes('--stream');
 const runs = Number(process.env.RUNS ?? 11);
-if (!Number.isInteger(runs) || runs < 3) throw new RangeError('Use at least three measured runs');
+if (!Number.isInteger(runs) || runs < 3) {
+  throw new RangeError('Use at least three measured runs');
+}
 
 const rows = 16384;
 const parts = Array.from({ length: 8 }, (_, batch) => {
@@ -20,7 +25,7 @@ const parts = Array.from({ length: 8 }, (_, batch) => {
 const table = parts[0].concat(...parts.slice(1));
 const options = { columns: ['amount', 'id'] };
 const index = parts.length - 1;
-const expected = table.batches[index].select(options.columns);
+const expected = stream ? table.select(options.columns).batches : [table.batches[index].select(options.columns)];
 
 async function measure(handle, compression) {
   const { size } = await handle.stat();
@@ -31,36 +36,55 @@ async function measure(handle, compression) {
     const result = Buffer.allocUnsafe(length);
     for (let pos = 0; pos < length;) {
       const { bytesRead } = await handle.read(result, pos, length - pos, offset + pos);
-      if (!bytesRead) throw new Error('Unexpected EOF');
+      if (!bytesRead) {
+        throw new Error('Unexpected EOF');
+      }
       pos += bytesRead;
     }
     return result;
   }
-  const methods = [
-    ['fullFile', async () => openIPCFile(await readAt(0, size), options).readBatch(index)],
-    ['ranges', async () => (await openIPCFileAsync({ size, readAt }, options)).readBatch(index)],
+  async function scan(settings) {
+    const reader = await openIPCRangeStream({ size, readAt }, settings);
+    return Array.fromAsync(reader.batches);
+  }
+  const methods = stream ? [
+    ['fullStream', async () => tableFromIPC(await readAt(0, size), options).batches, expected],
+    ['ranges', () => scan(options), expected],
+    ['counts', () => scan({ columns: [], maxProjectedBytes: 0 }), table.select([]).batches],
+  ] : [
+    ['fullFile', async () => [openIPCFile(await readAt(0, size), options).readBatch(index)], expected],
+    ['ranges', async () => [await (await openIPCFileAsync({ size, readAt }, options)).readBatch(index)], expected],
   ];
   const results = {};
-  for (const [name, run] of methods) {
+  for (const [name, run, batches] of methods) {
     requests = bytes = 0;
-    const batch = await run();
-    assert.deepEqual(batch.schema, expected.schema);
-    for (const field of options.columns) {
-      assert.deepEqual(batch.getChild(field).toArray(), expected.getChild(field).toArray());
+    const actual = await run();
+    assert.equal(actual.length, batches.length);
+    for (const [i, batch] of actual.entries()) {
+      assert.deepEqual(batch.schema, batches[i].schema);
+      assert.equal(batch.numRows, batches[i].numRows);
+      for (const field of batch.schema.fields) {
+        assert.deepEqual(batch.getChild(field.name).toArray(), batches[i].getChild(field.name).toArray());
+      }
     }
     results[name] = { bytes, requests, samples: [] };
   }
   for (let round = -4; round < runs; ++round) {
-    for (const [name, run] of methods.reverse()) {
+    for (const [name, run, batches] of methods.reverse()) {
       requests = bytes = 0;
       const start = performance.now();
-      const batch = await run();
+      const actual = await run();
       const elapsed = performance.now() - start;
       assert.equal(bytes, results[name].bytes);
       assert.equal(requests, results[name].requests);
-      assert.equal(batch.numRows, rows);
-      assert.deepEqual(batch.get(rows - 1), expected.get(rows - 1));
-      if (round >= 0) results[name].samples.push(elapsed);
+      assert.equal(actual.length, batches.length);
+      for (const [i, batch] of actual.entries()) {
+        assert.equal(batch.numRows, rows);
+        assert.deepEqual(batch.get(rows - 1), batches[i].get(rows - 1));
+      }
+      if (round >= 0) {
+        results[name].samples.push(elapsed);
+      }
     }
   }
   for (const result of Object.values(results)) {
@@ -69,14 +93,15 @@ async function measure(handle, compression) {
     result.p95Ms = times[Math.ceil(runs * 0.95) - 1];
     delete result.samples;
   }
-  console.log(JSON.stringify({ name: 'ranges/' + (compression ?? 'plain'), runs, ...results }));
+  const prefix = stream ? 'stream-ranges/' : 'ranges/';
+  console.log(JSON.stringify({ name: prefix + (compression ?? 'plain'), runs, ...results }));
 }
 
 const dir = await mkdtemp(join(tmpdir(), 'ipc-ranges-'));
 try {
   const path = join(dir, 'wide.arrow');
   for (const compression of [undefined, 'lz4', 'zstd']) {
-    await writeFile(path, tableToIPC(table, 'file', { compression }));
+    await writeFile(path, tableToIPC(table, stream ? 'stream' : 'file', { compression }));
     const handle = await open(path, 'r');
     try {
       await measure(handle, compression);
