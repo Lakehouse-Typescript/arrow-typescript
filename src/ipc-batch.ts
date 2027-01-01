@@ -5,7 +5,7 @@ import { DictionaryVector } from './dictionary.js';
 import { decompress } from './buffers/compression.js';
 import { checkReadLimit, type Compression, type readLimits } from './ipc-options.js';
 import { check, size, view, type decodeMessage, type decodeSchema, type Meta } from './ipc-metadata.js';
-import { equal, field, intervalWidths, numericArrays, offsetWidth, physical, schema, type Field, type Schema } from './schema.js';
+import { equal, field, fieldIndex, intervalWidths, numericArrays, offsetWidth, physical, schema, type Field, type Schema } from './schema.js';
 import { RecordBatch } from './table.js';
 import { isListView, listViewWidth, validateListView } from './list-view.js';
 import { checkRunLength, validateRuns } from './run-end.js';
@@ -34,7 +34,6 @@ function readCount(value: bigint) {
 // caller requests columns in a different order. Plan this once per schema.
 function project(info: SchemaInfo, names: readonly string[]) {
   const fields = info.schema.fields;
-  const positions = new Map(fields.map((f, i) => [f.name, i]));
   const slots = new Int32Array(fields.length).fill(-1);
   const dictionaries = new Set<bigint>();
   function include(field: Field) {
@@ -47,8 +46,8 @@ function project(info: SchemaInfo, names: readonly string[]) {
     }
   }
   const selected = names.map((name, slot) => {
-    const index = positions.get(name);
-    if (index === undefined) throw new RangeError('Unknown column: ' + name);
+    const index = fieldIndex(info.schema, name);
+    if (index < 0) throw new RangeError('Unknown column: ' + name);
     if (slots[index] !== -1) throw new TypeError('Duplicate field: ' + name);
     slots[index] = slot;
     const field = fields[index]!;

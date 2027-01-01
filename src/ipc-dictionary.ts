@@ -1,6 +1,6 @@
 import { bit } from './buffers/bitmap.js';
 import { DictionaryVector, indexData } from './dictionary.js';
-import type { Schema } from './schema.js';
+import { fieldIndex, type Schema } from './schema.js';
 import type { RecordBatch } from './table.js';
 import { needsUnionDictionary } from './union.js';
 import { makeVector, type Vector, vectorFromArray } from './vector.js';
@@ -182,7 +182,7 @@ export function dictionaryWriters(schema: Schema, names?: readonly string[], bat
   const writers = new Map<number, DictionaryWriter | UnionDictionaryWriter | NonNullable<ReturnType<typeof sharedDictionary>>>();
   if (names) {
     for (const name of names) {
-      const i = schema.fields.findIndex(f => f.name === name);
+      const i = fieldIndex(schema, name);
       if (schema.fields[i]?.type !== 'utf8') throw new TypeError('Expected UTF-8 dictionary column: ' + name);
       writers.set(i, new DictionaryWriter());
     }

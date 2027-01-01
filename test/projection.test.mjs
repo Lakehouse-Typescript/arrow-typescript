@@ -182,3 +182,27 @@ test('skipped dictionaries still require a base before a delta or non-null indic
   assert.throws(() => withoutBase(initial.at(-1)), /missing dictionary/);
   assert.throws(() => withoutBase(next[0]), /dictionary delta without base/);
 });
+
+test('wide schemas resolve names consistently across tables, batches and IPC projections', () => {
+  const names = Array.from({ length: 128 }, (_, i) => 'metric_' + i);
+  names[9] = '__proto__';
+  names[111] = 'constructor';
+  const table = tableFromArrays(Object.fromEntries(names.map((name, i) => [name, Int32Array.of(i)])));
+  const selected = names.toReversed();
+  for (const source of [table, table.batches[0], new Table({ ...table.schema }, table.batches)]) {
+    assert.equal(source.getChild('missing'), null);
+    assert.equal(source.getChild('constructor').get(0), 111);
+    const reversed = source.select(selected);
+    assert.equal(reversed.getChildAt(0).get(0), 127);
+    assert.equal(reversed.getChild('__proto__').get(0), 9);
+    assert.throws(() => source.select(['missing']), /Unknown column/);
+    assert.throws(() => source.select(['metric_0', 'metric_0']), /Duplicate field/);
+  }
+  for (const format of ['file', 'stream']) {
+    const bytes = tableToIPC(table, format);
+    const decoded = tableFromIPC(bytes, { columns: selected });
+    assert.deepEqual(decoded.schema.fields.map(f => f.name), selected);
+    assert.equal(decoded.getChildAt(16).get(0), 111);
+    assert.throws(() => tableFromIPC(bytes, { columns: ['missing'] }), /Unknown column/);
+  }
+});

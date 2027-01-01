@@ -126,6 +126,7 @@ export interface Schema<Fields extends readonly Field[] = readonly Field[]> {
 }
 export declare function checkMetadata(metadata: Metadata): void;
 export declare function field<const T extends DataType, Name extends string = string>(name: Name, type: T, nullable?: boolean, metadata?: Metadata): Field<T, Name>;
+export declare function fieldIndex(s: Schema, name: string): number;
 export declare function schema<const Fields extends readonly Field[]>(fields: Fields, metadata?: Metadata): Schema<readonly [...Fields]>;
 export declare function timestamp<const U extends TimeUnit>(unit: U, timezone?: string): {
     readonly kind: 'timestamp';

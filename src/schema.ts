@@ -115,17 +115,32 @@ export function field<const T extends DataType, Name extends string = string>(
   return result;
 }
 
+// Keep the index built during validation for wide schemas. Small and
+// caller-supplied schemas can use a direct scan without a retained map.
+const wideFields = new WeakMap<Schema, Map<string, number>>();
+const indexWidth = 32;
+
+export function fieldIndex(s: Schema, name: string): number {
+  if (s.fields.length >= indexWidth) {
+    const positions = wideFields.get(s);
+    if (positions) return positions.get(name) ?? -1;
+  }
+  return s.fields.findIndex(f => f.name === name);
+}
+
 export function schema<const Fields extends readonly Field[]>(
   fields: Fields, metadata: Metadata = {},
 ): Schema<readonly [...Fields]> {
   checkMetadata(metadata);
-  const names = new Set<string>();
+  const names = new Map<string, number>();
   for (const f of fields) {
     if (names.has(f.name)) throw new TypeError('Duplicate field: ' + f.name);
-    names.add(f.name);
+    names.set(f.name, names.size);
     validateField(f);
   }
-  return { fields: [...fields], metadata };
+  const result: Schema<readonly [...Fields]> = { fields: [...fields], metadata };
+  if (fields.length >= indexWidth) wideFields.set(result, names);
+  return result;
 }
 
 export function timestamp<const U extends TimeUnit>(unit: U, timezone?: string): {

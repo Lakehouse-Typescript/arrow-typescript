@@ -1,6 +1,6 @@
 import { validateRequired } from './required.js';
 import { ChunkedVector } from './chunked.js';
-import { checkMetadata, equal, field, schema, type DataType, type FixedColumns, type Metadata, type Schema, type ValueOf } from './schema.js';
+import { checkMetadata, equal, field, fieldIndex, schema, type DataType, type FixedColumns, type Metadata, type Schema, type ValueOf } from './schema.js';
 import { isRow, property, sliceBounds, Vector, vectorFromArray, type InferredType, type Values } from './vector.js';
 
 export type Row = Record<string, unknown>;
@@ -40,7 +40,7 @@ function checkLength(length: number): void {
 
 function indices(s: Schema, names: readonly string[]): number[] {
   return names.map(name => {
-    const i = s.fields.findIndex(f => f.name === name);
+    const i = fieldIndex(s, name);
     if (i < 0) throw new RangeError('Unknown column: ' + name);
     return i;
   });
@@ -91,7 +91,7 @@ export class RecordBatch<R extends Row = Row> implements Iterable<R> {
   }
 
   getChild(name: string): Vector | null {
-    return this.getChildAt(this.schema.fields.findIndex(f => f.name === name));
+    return this.getChildAt(fieldIndex(this.schema, name));
   }
   getChildAt(index: number): Vector | null {
     return this.columns[index] ?? null;
@@ -170,7 +170,7 @@ export class Table<R extends Row = Row> implements Iterable<R> {
     return this.batches[i]!.get(index - (this.ends[i - 1] ?? 0));
   }
   getChild(name: string): Vector | null {
-    return this.getChildAt(this.schema.fields.findIndex(f => f.name === name));
+    return this.getChildAt(fieldIndex(this.schema, name));
   }
   getChildAt(i: number): Vector | null {
     if (!Number.isInteger(i) || i < 0 || i >= this.numCols) return null;
