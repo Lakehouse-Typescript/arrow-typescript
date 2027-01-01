@@ -39,7 +39,7 @@ console.log(restored.slice(1).toArray());
 
 Use `arrow-typescript/geo` for [GeoArrow extension types](GUIDE.md#exchange-geometry-columns).
 A native point column carries its coordinate system through Arrow IPC. The
-second station has an empty point and the third has a missing observation.
+second station has an empty point and the third reports a null observation.
 
 ```ts
 import { tableFromIPC, tableToIPC } from 'arrow-typescript';
