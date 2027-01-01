@@ -44,7 +44,7 @@ class DictionaryWriter {
     // Iceberg commonly supplies 32-bit codes with the same small dictionary
     // in consecutive batches. Prove coverage before forwarding those buffers.
     if (dict && source && (source instanceof Int32Array || source instanceof Uint32Array)
-        && !dict.dictionary.nullCount && dict.dictionary.length <= 4096) {
+        && !dict.dictionary.nullCount && dict.dictionary.length <= 4096 && dict.dictionary.length <= column.length) {
       const seen = new Uint8Array(dict.dictionary.length);
       let remaining = seen.length;
       for (let i = 0; remaining && i < source.length; i++) {
@@ -73,16 +73,20 @@ class DictionaryWriter {
     const codes = new Int32Array(column.length);
     const validity = column.nullCount ? new Uint8Array(Math.ceil(column.length / 8)) : undefined;
     // Zero is unseen, -1 is null, positive entries are one-based output codes.
-    const remap = dict && new Int32Array(dict.dictionary.length);
+    // A slice may reference only a few codes from a much larger dictionary.
+    const dense = dict && dict.dictionary.length <= column.length * 16 ? new Int32Array(dict.dictionary.length) : undefined;
+    const sparse = dict && !dense ? new Map<number, number>() : undefined;
     for (let i = 0; i < column.length; i++) {
       let code: number;
-      if (dict && source && remap) {
+      if (dict && source) {
         if (mask && !bit(mask, dict.indices.offset + i)) continue;
         const key = Number(source[i]);
-        let mapped = remap[key]!;
+        let mapped = dense ? dense[key]! : sparse!.get(key) ?? 0;
         if (mapped === 0) {
           const value = intern(dict.dictionary.get(key) as string | null);
-          remap[key] = mapped = value < 0 ? -1 : value + 1;
+          mapped = value < 0 ? -1 : value + 1;
+          if (dense) dense[key] = mapped;
+          else sparse!.set(key, mapped);
         }
         code = mapped - 1;
       } else code = intern(column.get(i) as string | null);

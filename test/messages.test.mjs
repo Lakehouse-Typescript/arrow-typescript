@@ -99,3 +99,27 @@ for (const kind of ['denseUnion', 'sparseUnion']) {
     assert.throws(() => vectorFromArray([{ typeId: 99, value: 1 }], type), /union type id/);
   });
 }
+
+test('tiny dictionary slices keep remapping storage proportional to the slice', () => {
+  const size = 100_000;
+  const column = dictionaryFromArray(Array.from({ length: size }, (_, i) => 'value' + i));
+  const batch = recordBatchFromArrays({ name: column.slice(size - 1) });
+  const writer = createIPCMessageWriter(batch.schema, { dictionaryColumns: ['name'] });
+  const reader = createIPCMessageReader();
+  reader.read(writer.schema.header, writer.schema.body);
+  const original = globalThis.Int32Array;
+  const messages = [];
+  try {
+    globalThis.Int32Array = new Proxy(original, {
+      construct(target, args) {
+        assert.notEqual(args[0], size, 'allocated a dictionary-sized code map');
+        return Reflect.construct(target, args);
+      },
+    });
+    for (let i = 0; i < 3; i++) messages.push(...writer.write(batch));
+  } finally {
+    globalThis.Int32Array = original;
+  }
+  const rows = messages.flatMap(({ header, body }) => reader.read(header, body)?.toArray() ?? []);
+  assert.deepEqual(rows, Array(3).fill({ name: 'value99999' }));
+});

@@ -189,9 +189,14 @@ export function transcode(table: Table, options: Omit<TableOptions, 'fields' | '
     table.batches.map(batch => {
       const vectors = [...batch.columns],
         current = vectors[index]!;
-      const values = Array.from({ length: batch.numRows }, (_, i) =>
-        encodeGeometry(decodeGeometry(current.get(i), source), dest),
-      );
+      const values = Array.from({ length: batch.numRows }, (_, i) => {
+        const geometry = decodeGeometry(current.get(i), source);
+        if (geometry !== null && dest.encoding === 'wkb' && options.dimensions) {
+          const axes = source.encoding === 'wkb' ? inspectGeometry(geometry).dimensions : source.dimensions;
+          expect(axes === options.dimensions, 'Expected ' + options.dimensions + ' coordinates');
+        }
+        return encodeGeometry(geometry, dest);
+      });
       vectors[index] = vectorFromArray(values, target.type);
       return new RecordBatch(s, vectors, batch.numRows, batch.metadata);
     }),

@@ -273,3 +273,20 @@ test('IPC projection keeps a selected geometry, exact attributes and coordinate 
     assert.deepEqual(geometryRows(other), [{ destination: shape }, { destination: null }]);
   }
 });
+
+test('WKB transcode honors explicit dimensions and keeps nulls and mixed rows', () => {
+  const xy = { geometry: { type: 'Point', coordinates: [1, 2] } };
+  const xyz = { geometry: { type: 'Point', coordinates: [1, 2, 3] } };
+  const options = { encoding: 'wkb', dimensions: 'XYZ' };
+  const native = geometryTable([xy], { encoding: 'point' });
+  assert.throws(() => transcode(native, options), /Expected XYZ/);
+  const mixed = geometryTable([xyz, xy]);
+  assert.throws(() => transcode(mixed, options), /Expected XYZ/);
+  assert.deepEqual(geometryRows(transcode(mixed, { encoding: 'wkb' })), [xyz, xy]);
+  const points = geometryTable([xyz, { geometry: null }], { encoding: 'point', dimensions: 'XYZ' });
+  assert.throws(() => transcode(points, { encoding: 'wkb', dimensions: 'XYM' }), /Expected XYM/);
+  const output = transcode(points, options).getChild('geometry');
+  const bytes = output.get(0);
+  assert.equal(new DataView(bytes.buffer, bytes.byteOffset).getUint32(1, true), 1001);
+  assert.equal(output.get(1), null);
+});

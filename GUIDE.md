@@ -1,6 +1,8 @@
 # Arrow columns, IPC and streaming guide
 
-[Quick start](README.md) · [Columns](#build-and-access-columns) · [Projection](#read-selected-columns) · [Byte ranges](#read-an-ipc-file-by-byte-range) · [Streaming](#stream-record-batches) · [Iceberg](#read-iceberg-scans) · [Types](#format-support) · [Development](#development)
+[Project overview](README.md) · [Quick start](README.md#quick-start) · [Features](FEATURES.md)
+
+[Columns](#build-and-access-columns) · [Projection](#read-selected-columns) · [Byte ranges](#read-an-ipc-file-by-byte-range) · [Streaming](#stream-record-batches) · [Iceberg](#read-iceberg-scans) · [Types](#format-support) · [Development](#development)
 
 ## Build and access columns
 
@@ -115,6 +117,11 @@ Run `npm run bench:geo -- 20000` to compare converting a point column to
 WKB with materializing the whole table. Both paths check the recovered rows.
 
 ## Read and write UTF-8 and binary views
+
+String columns follow JavaScript `TextEncoder` semantics. A valid surrogate pair
+encodes one Unicode character. Each isolated surrogate becomes U+FFFD
+(`EF BF BD` in UTF-8). For exact text round trips, check `value.isWellFormed()`
+before creating a vector. Use a binary column to preserve original bytes.
 
 Use `'utf8View'` (PyArrow `string_view`) or `'binaryView'` for Arrow view
 columns. Values up to 12 bytes fit inside a 16-byte descriptor. Longer

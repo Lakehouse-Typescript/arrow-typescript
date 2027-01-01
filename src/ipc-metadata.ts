@@ -70,8 +70,12 @@ export class Meta {
     check(base + 4 + length * width <= this.data.byteLength, 'truncated metadata vector');
     return { start: base + 4, length };
   }
-  tables(index: number): Meta[] {
+  tables(index: number, budget?: { remaining: number }): Meta[] {
     const { start, length } = this.vector(index, 4);
+    if (budget) {
+      check(length <= budget.remaining, 'schema field count exceeds metadata budget');
+      budget.remaining -= length;
+    }
     return Array.from({ length }, (_, i) => new Meta(this.data, this.ref(start + i * 4)));
   }
   string(index: number): string {
@@ -160,9 +164,12 @@ export interface Dictionary {
 export function decodeSchema(header: Meta) {
   check(header.short(0) === 0, 'unsupported big-endian schema');
   const dictionaries = new Map<Field, Dictionary>();
+  // Each field normally occupies at least one four-byte reference. Count
+  // expanded fields across the entire schema before allocating each array.
+  const fieldsLeft = { remaining: Math.floor(header.data.byteLength / 4) };
   function decodeField(t: Meta, depth: number): Field {
     check(depth < maxNestingDepth, 'schema nesting limit');
-    const children = t.tables(5).map(child => decodeField(child, depth + 1));
+    const children = t.tables(5, fieldsLeft).map(child => decodeField(child, depth + 1));
     const type = decodeType(t.byte(2), t.table(3), children);
     if (typeof type === 'object' && type.kind === 'runEndEncoded') {
       check(!dictionaries.has(type.fields[0]), 'dictionary-encoded run ends');
@@ -175,7 +182,7 @@ export function decodeSchema(header: Meta) {
     }
     return f;
   }
-  const fields = header.tables(1).map(t => decodeField(t, 0));
+  const fields = header.tables(1, fieldsLeft).map(t => decodeField(t, 0));
   return { schema: schema(fields, header.metadata(2)), dictionaries };
 }
 

@@ -13,7 +13,7 @@ function missing(path: string): never {
 
 // A physical child can contain padding under a null parent or an inactive union arm.
 // Build checks only for branches with possible violations, then follow visible ranges.
-function checkFor(v: Vector, f: Field, path: string, required = !f.nullable, plain = false): Check | undefined {
+function checkFor(pending: Array<() => void>, v: Vector, f: Field, path: string, required = !f.nullable, plain = false): Check | undefined {
   if (!v.length) return;
   if (typeof f.type === 'string' && (!required || !v.nullCount)) return;
   if (v instanceof ChunkedVector) {
@@ -21,7 +21,7 @@ function checkFor(v: Vector, f: Field, path: string, required = !f.nullable, pla
     const parts = v.chunks.flatMap(chunk => {
       const start = offset;
       offset += chunk.length;
-      const check = checkFor(chunk, f, path, required, plain);
+      const check = checkFor(pending, chunk, f, path, required, plain);
       return check ? [{ start, end: offset, check }] : [];
     });
     if (!parts.length) return;
@@ -39,7 +39,7 @@ function checkFor(v: Vector, f: Field, path: string, required = !f.nullable, pla
     };
   }
   if (v instanceof DictionaryVector) {
-    const check = checkFor(v.dictionary, f, path, required, plain);
+    const check = checkFor(pending, v.dictionary, f, path, required, plain);
     const needsArm = plain && needsUnionDictionary(v);
     if (!check && !needsArm && !(required && v.indices.nullCount)) return;
     const seen = new Set<number>();
@@ -62,14 +62,14 @@ function checkFor(v: Vector, f: Field, path: string, required = !f.nullable, pla
   if (typeof type === 'object' && type.kind === 'runEndEncoded') {
     // One run can represent billions of rows. Its validity lives in the values child.
     const values = type.fields[1];
-    const check = checkFor(v.children[1]!, values, path, required || !values.nullable, plain);
+    const check = checkFor(pending, v.children[1]!, values, path, required || !values.nullable, plain);
     if (!check) return;
     const ends = v.children[0]!;
     return (start, end) => {
       if (start < end) check(runIndex(ends, v.offset + start), runIndex(ends, v.offset + end - 1) + 1);
     };
   }
-  const children = childCheck(v, f, path, plain);
+  const children = childCheck(pending, v, f, path, plain);
   if (!v.nullCount) return children;
   if (!required && !children) return;
   return (start, end) => {
@@ -85,9 +85,9 @@ function checkFor(v: Vector, f: Field, path: string, required = !f.nullable, pla
   };
 }
 
-function childCheck(v: Vector, { type }: Field, path: string, plain: boolean): Check | undefined {
+function childCheck(pending: Array<() => void>, v: Vector, { type }: Field, path: string, plain: boolean): Check | undefined {
   if (typeof type !== 'object') return;
-  const child = (f: Field, i: number) => checkFor(v.children[i]!, f, path + '.' + f.name, !f.nullable, plain);
+  const child = (f: Field, i: number) => checkFor(pending, v.children[i]!, f, path + '.' + f.name, !f.nullable, plain);
   if (type.kind === 'struct') {
     const checks = type.fields.map(child).filter(check => check !== undefined);
     if (!checks.length) return;
@@ -109,22 +109,36 @@ function childCheck(v: Vector, { type }: Field, path: string, plain: boolean): C
     const check = child(type.child, 0);
     if (!check) return;
     if (type.kind === 'listView' || type.kind === 'largeListView') {
-      // Many rows can point into the same large child range.
+      // Parent nulls and union arms can split visibility across many calls.
+      // Merge the visible ranges in physical order before checking children.
+      const ranges = new Map<number, number>();
       let left = 0, right = 0;
+      const save = () => {
+        if (right > left && right > (ranges.get(left) ?? 0)) ranges.set(left, right);
+      };
+      pending.push(() => {
+        save();
+        let end = 0;
+        for (const first of [...ranges.keys()].sort((a, b) => a - b)) {
+          const last = ranges.get(first)!;
+          if (last > end) {
+            check(Math.max(first, end), last);
+            end = last;
+          }
+        }
+      });
       return (start, end) => {
         for (let i = start; i < end; i++) {
           const { start: first, size } = v.listViewRange(i);
           if (!size) continue;
-          const last = first + size;
-          if (last < left || first > right) {
-            check(first, last);
+          // Packed or overlapping runs need only one entry regardless of row count.
+          if (first > right || first + size < left) {
+            save();
             left = first;
-            right = last;
+            right = first + size;
           } else {
-            if (first < left) check(first, left);
-            if (last > right) check(right, last);
             left = Math.min(left, first);
-            right = Math.max(right, last);
+            right = Math.max(right, first + size);
           }
         }
       };
@@ -136,9 +150,16 @@ function childCheck(v: Vector, { type }: Field, path: string, plain: boolean): C
   }
 }
 
+function validateVisible(column: Vector, field: Field, plain: boolean) {
+  const pending: Array<() => void> = [];
+  checkFor(pending, column, field, field.name, !field.nullable, plain)?.(0, column.length);
+  // Child checks are constructed first, so drain parents before their children.
+  while (pending.length) pending.pop()!();
+}
+
 export function validateRequired(column: Vector, field: Field): void {
   if (!field.nullable && column.nullCount) missing(field.name);
-  checkFor(column, field, field.name)?.(0, column.length);
+  validateVisible(column, field, false);
 }
 
 // Check before compaction, while a missing dictionary index can still be
@@ -146,5 +167,5 @@ export function validateRequired(column: Vector, field: Field): void {
 export function validatePlainUnions(column: Vector): void {
   if (!containsUnion(column.type)) return;
   const root = { name: 'column', type: column.type, nullable: true, metadata: {} };
-  checkFor(column, root, root.name, false, true)?.(0, column.length);
+  validateVisible(column, root, true);
 }

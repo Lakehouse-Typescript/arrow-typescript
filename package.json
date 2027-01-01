@@ -46,6 +46,7 @@
     "LICENSE"
   ],
   "scripts": {
+    "demo": "npm run build && node examples/quickstart.mjs",
     "build": "node scripts/build.mjs",
     "test": "npm run build && node --test \"test/*.test.mjs\"",
     "test:pyarrow": "npm run build && node test/pyarrow.mjs",

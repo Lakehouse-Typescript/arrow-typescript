@@ -168,3 +168,14 @@ test('framed readers check variadic counts even for skipped fields and validate 
   assert.throws(() => read(frame.header), /prefix/);
   assert.deepEqual(read(frame.header, ['id']).toArray(), input.select(['id']).toArray());
 });
+
+test('UTF-8 encodings follow TextEncoder for lone surrogates and preserve valid pairs', () => {
+  const values = ['\ud800', '\udc00', 'A\ud800B', '🌲', 'long value with \udc00'];
+  const expected = values.map(value => new TextDecoder().decode(bytes(value)));
+  for (const type of ['utf8', 'largeUtf8', 'utf8View']) {
+    const column = vectorFromArray(values, type);
+    assert.deepEqual(column.toArray(), expected);
+    const restored = tableFromIPC(tableToIPC(tableFromArrays({ column })));
+    assert.deepEqual(restored.getChild('column').toArray(), expected);
+  }
+});

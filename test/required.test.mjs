@@ -90,3 +90,33 @@ for (const format of ['file', 'stream']) {
     }
   });
 }
+
+test('alternating list views check each visible child once and preserve gaps', () => {
+  for (const make of [listView, largeListView]) {
+    const n = 1000;
+    const child = ids(...Array(n).fill(1), null, ...Array(n).fill(2));
+    const valid = child.isValid.bind(child);
+    let checks = 0;
+    child.isValid = i => { checks++; return valid(i); };
+    const offsets = Array.from({ length: n }, (_, i) => i % 2 ? n + 1 : 0);
+    const indices = values => make === listView ? Int32Array.from(values) : BigInt64Array.from(values, BigInt);
+    const views = () => vectorFromBuffers(make('int32', false), {
+      length: n, children: [child], valueOffsets: indices(offsets), valueSizes: indices(Array(n).fill(n)),
+    });
+    table(views());
+    assert.equal(checks, n * 2);
+    offsets[n - 1] = 1;
+    assert.throws(() => table(views()), /required field customer.item/);
+  }
+});
+
+test('nested list views propagate visible rows before validating inner ranges', () => {
+  const inner = vectorFromBuffers(listView('int32', false), {
+    length: 3, children: [ids(1, null, 2)], valueOffsets: Int32Array.of(0, 1, 2), valueSizes: Int32Array.of(1, 1, 1),
+  });
+  const outer = index => vectorFromBuffers(listView(inner.type), {
+    length: 2, children: [inner], valueOffsets: Int32Array.of(2, index), valueSizes: Int32Array.of(1, 1),
+  });
+  assert.doesNotThrow(() => table(outer(0)));
+  assert.throws(() => table(outer(1)), /required field customer.item.item/);
+});

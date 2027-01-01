@@ -69,3 +69,16 @@ test('the decoded limit reports cumulative lengths across raw and compressed buf
     assert.equal(tableFromIPC(bytes, { maxDecodedBytes: 512 }).numRows, 64);
   }
 });
+
+test('schema field budget is shared by top-level and nested fields', async () => {
+  const { decodeMessage, decodeSchema } = await import('../dist/ipc-metadata.js');
+  const batch = recordBatchFromArrays({ left: [[1]], right: [[2]] });
+  const { header } = decodeMessage(createIPCMessageWriter(batch.schema).schema.header);
+  // Keep the real field tables and vary only the byte budget used by the decoder.
+  const limited = bytes => decodeSchema({
+    data: { byteLength: bytes }, short: header.short.bind(header),
+    tables: header.tables.bind(header), metadata: header.metadata.bind(header),
+  });
+  assert.deepEqual(limited(16).schema, batch.schema);
+  assert.throws(() => limited(12), /schema field count/);
+});

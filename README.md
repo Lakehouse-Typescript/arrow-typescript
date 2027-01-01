@@ -2,15 +2,17 @@
 
 Build Apache Arrow tables from typed columns in TypeScript or JavaScript. Exchange record batches between Node.js and browsers using Arrow IPC files and streams.
 
-Node.js 22.15+ · [`arrow-typescript` on npm](https://www.npmjs.com/package/arrow-typescript) · [Quick start](#quick-start) · [Install from source](#install-from-source) · [Next step](#query-the-same-file-twice) · [Features](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
+Node.js 22.15+ · [`arrow-typescript` on npm](https://www.npmjs.com/package/arrow-typescript) · [Quick start](#quick-start) · [Install from source](#install-from-source) · [Query the same file twice](#query-the-same-file-twice) · [Features](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
 ## Quick start
+
+Write three columns to an in-memory Arrow IPC file, then read just `id` and `city`.
 
 ```sh
 npm install arrow-typescript
 ```
 
-Save this as `events.mjs` and run `node events.mjs`. The writer saves all three columns in an in-memory IPC file. The reader asks for just `id` and `city`.
+Save this as `events.mjs` and run `node events.mjs`.
 
 ```ts
 import { field, schema, tableFromArrays, tableFromIPC, tableToIPC } from 'arrow-typescript';
@@ -72,6 +74,10 @@ console.log(geometryRows(received)[0]?.id); // 9007199254740993n
 The [portable orders example](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/portable-orders.md) gives Velox and DataFusion the same IPC file and Substrait plan. Compare the ordered IDs across pages to check both engines read the same rows.
 
 [Column and IPC guide](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md) · [Iceberg scans](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md#read-iceberg-scans) · [Development](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md#development)
+
+## Run the example locally
+
+From the repository root, run `npm run demo` after installing dependencies to try the [local example](examples/quickstart.mjs). The two rows contain city values `null` and `東京`.
 
 ## Install from source
 
