@@ -1,10 +1,38 @@
 import { validateRequired } from './required.js';
 import { ChunkedVector } from './chunked.js';
-import { checkMetadata, equal, field, schema, type Metadata, type Schema } from './schema.js';
-import { isRow, property, sliceBounds, Vector, vectorFromArray, type Values } from './vector.js';
+import { checkMetadata, equal, field, schema, type DataType, type FixedColumns, type Metadata, type Schema, type ValueOf } from './schema.js';
+import { isRow, property, sliceBounds, Vector, vectorFromArray, type InferredType, type Values } from './vector.js';
 
 export type Row = Record<string, unknown>;
 export type Columns = Readonly<Record<string, Values | Vector>>;
+
+/** Row values of a concrete Arrow schema, including nullable columns. */
+export type RowOf<S extends Schema> = ValueOf<{ kind: 'struct'; fields: S['fields'] }>;
+
+type ColumnValue<C> = C extends Vector<infer T> ? ValueOf<T> | null :
+  C extends Values ? DataType extends InferredType<C> ? unknown : ValueOf<InferredType<C>> | null : unknown;
+type RequiredKeys<T> = {
+  [K in keyof T]-?: Record<never, never> extends Pick<T, K> ? never : K
+}[keyof T];
+type WithKeys<T, K> = keyof T extends K ? T : Pick<T, keyof T & K> & Partial<T>;
+type ArrayRow<C extends Columns> = C extends unknown ? WithKeys<{
+  -readonly [K in keyof C as K extends string | number ? `${K}` : never]: ColumnValue<C[K]>
+}, `${RequiredKeys<C> & (string | number)}`> : never;
+
+type RowKeys<R> = R extends unknown ? keyof R & string : never;
+type Cell<R, K> = R extends unknown ? K extends keyof R ? R[K] : null : never;
+type TupleKeys<Rows extends readonly Row[]> = number extends Rows['length'] ? never : {
+  [I in keyof Rows]: RequiredKeys<Rows[I]>
+}[number];
+type RowsValue<Rows extends readonly Row[]> = Rows extends unknown ? WithKeys<{
+  [K in RowKeys<Rows[number]>]: ColumnValue<readonly Cell<Rows[number], K>[]>
+}, TupleKeys<Rows>> : never;
+
+/** A tuple selects its fixed keys. Each name chosen at runtime may be absent. */
+export type ProjectedRow<R extends Row, Names extends readonly string[]> =
+  R extends unknown ? Names extends unknown ?
+    Pick<R, keyof R & FixedColumns<Names>> & Partial<Pick<R, keyof R & Names[number]>>
+  : never : never;
 
 function checkLength(length: number): void {
   if (!Number.isSafeInteger(length) || length < 0 || length > 0x7fffffff) throw new RangeError('Invalid record batch length');
@@ -38,7 +66,7 @@ function batchAt(ends: readonly number[], index: number) {
   return lo;
 }
 
-export class RecordBatch implements Iterable<Row> {
+export class RecordBatch<R extends Row = Row> implements Iterable<R> {
   readonly numCols: number;
   readonly schema: Schema;
   readonly columns: readonly Vector[];
@@ -68,7 +96,7 @@ export class RecordBatch implements Iterable<Row> {
   getChildAt(index: number): Vector | null {
     return this.columns[index] ?? null;
   }
-  get(index: number): Row | null {
+  get(index: number): R | null {
     if (!Number.isInteger(index) || index < 0 || index >= this.numRows) return null;
     const row: Row = {};
     for (let i = 0; i < this.numCols; ++i) {
@@ -77,22 +105,26 @@ export class RecordBatch implements Iterable<Row> {
       if (name === '__proto__') Object.defineProperty(row, name, { value, enumerable: true, writable: true, configurable: true });
       else row[name] = value;
     }
-    return row;
+    return row as R;
   }
+  select<const Names extends readonly string[]>(names: Names): RecordBatch<ProjectedRow<R, Names>>;
   select(names: readonly string[]): RecordBatch {
     const positions = indices(this.schema, names);
     return project(this, selectSchema(this.schema, positions), positions);
   }
-  slice(start = 0, end = this.numRows): RecordBatch {
+  slice(start = 0, end = this.numRows): RecordBatch<R> {
     const [first, last] = sliceBounds(this.numRows, start, end);
     return new RecordBatch(this.schema, this.columns.map(v => v.slice(first, last)), last - first, this.metadata);
   }
-  *[Symbol.iterator](): IterableIterator<Row> {
+  *[Symbol.iterator](): IterableIterator<R> {
     for (let i = 0; i < this.numRows; ++i) yield this.get(i)!;
   }
-  toArray(): Row[] { return Array.from(this); }
+  toArray(): R[] { return Array.from(this); }
 }
 
+export function recordBatchFromArrays<S extends Schema>(input: Columns, expected: S): RecordBatch<RowOf<S>>;
+export function recordBatchFromArrays<C extends Columns>(input: C, expected?: undefined): RecordBatch<ArrayRow<C>>;
+export function recordBatchFromArrays(input: Columns, expected?: Schema): RecordBatch;
 export function recordBatchFromArrays(input: Columns, expected?: Schema): RecordBatch {
   const names = expected?.fields.map(f => f.name) ?? Object.keys(input);
   if (names.length !== Object.keys(input).length) throw new TypeError('Columns do not match schema');
@@ -106,17 +138,17 @@ export function recordBatchFromArrays(input: Columns, expected?: Schema): Record
   return new RecordBatch(s, columns);
 }
 
-export class Table implements Iterable<Row> {
+export class Table<R extends Row = Row> implements Iterable<R> {
   readonly numRows: number;
   readonly numCols: number;
   private readonly ends: number[] = [];
   private readonly columnViews: Vector[] = [];
 
   readonly schema: Schema;
-  readonly batches: readonly RecordBatch[];
+  readonly batches: readonly RecordBatch<R>[];
   readonly fileMetadata: Metadata;
 
-  constructor(schema: Schema, batches: readonly RecordBatch[], fileMetadata: Metadata = {}) {
+  constructor(schema: Schema, batches: readonly RecordBatch<R>[], fileMetadata: Metadata = {}) {
     this.schema = schema;
     this.fileMetadata = fileMetadata;
     checkMetadata(fileMetadata);
@@ -132,7 +164,7 @@ export class Table implements Iterable<Row> {
     this.numCols = schema.fields.length;
   }
 
-  get(index: number): Row | null {
+  get(index: number): R | null {
     if (!Number.isInteger(index) || index < 0 || index >= this.numRows) return null;
     const i = batchAt(this.ends, index);
     return this.batches[i]!.get(index - (this.ends[i - 1] ?? 0));
@@ -145,14 +177,15 @@ export class Table implements Iterable<Row> {
     if (this.batches.length === 1) return this.batches[0]!.columns[i]!;
     return this.columnViews[i] ??= new ChunkedVector(this.schema.fields[i]!.type, this.batches.map(b => b.columns[i]!));
   }
+  select<const Names extends readonly string[]>(names: Names): Table<ProjectedRow<R, Names>>;
   select(names: readonly string[]): Table {
     const positions = indices(this.schema, names);
     const selected = selectSchema(this.schema, positions);
     return new Table(selected, this.batches.map(b => project(b, selected, positions)), this.fileMetadata);
   }
-  slice(start = 0, end = this.numRows): Table {
+  slice(start = 0, end = this.numRows): Table<R> {
     const [first, last] = sliceBounds(this.numRows, start, end);
-    const batches: RecordBatch[] = [];
+    const batches: RecordBatch<R>[] = [];
     if (first === last) return new Table(this.schema, batches, this.fileMetadata);
     for (let i = batchAt(this.ends, first); i < this.batches.length; i++) {
       const base = this.ends[i - 1] ?? 0;
@@ -163,21 +196,28 @@ export class Table implements Iterable<Row> {
     }
     return new Table(this.schema, batches, this.fileMetadata);
   }
+  concat(...others: Table[]): Table<R>;
   concat(...others: Table[]): Table {
     for (const other of others) if (!equal(this.schema, other.schema)) throw new TypeError('Table schema mismatch');
     return new Table(this.schema, [...this.batches, ...others.flatMap(t => t.batches)], this.fileMetadata);
   }
-  *[Symbol.iterator](): IterableIterator<Row> {
+  *[Symbol.iterator](): IterableIterator<R> {
     for (const batch of this.batches) yield* batch;
   }
-  toArray(): Row[] { return Array.from(this); }
+  toArray(): R[] { return Array.from(this); }
 }
 
+export function tableFromArrays<S extends Schema>(input: Columns, expected: S): Table<RowOf<S>>;
+export function tableFromArrays<C extends Columns>(input: C, expected?: undefined): Table<ArrayRow<C>>;
+export function tableFromArrays(input: Columns, expected?: Schema): Table;
 export function tableFromArrays(input: Columns, expected?: Schema): Table {
   const batch = recordBatchFromArrays(input, expected);
   return new Table(batch.schema, [batch]);
 }
 
+export function tableFromRows<S extends Schema>(rows: readonly Row[], expected: S): Table<RowOf<S>>;
+export function tableFromRows<const Rows extends readonly Row[]>(rows: Rows, expected?: undefined): Table<RowsValue<Rows>>;
+export function tableFromRows(rows: readonly Row[], expected?: Schema): Table;
 export function tableFromRows(rows: readonly Row[], expected?: Schema): Table {
   if (!rows.every(isRow)) throw new TypeError('Expected an array of row objects');
   const keys = new Set<string>();

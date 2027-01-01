@@ -38,6 +38,28 @@ console.log(readings.getChild('price')?.get(0)); // 1299n represents 12.99
   their views. Binary values are byte views. Copy a view with `new Uint8Array(view)`
   when you need separate ownership.
 
+### Keep row types through projection
+
+`tableFromArrays` and `recordBatchFromArrays` infer scalar columns and typed
+vectors. Pass a schema to either factory or to `tableFromRows` to use its field
+types. `RowOf<typeof schemaValue>` gives the corresponding row type.
+
+```ts
+import { field, schema, tableFromRows, type RowOf } from 'arrow-typescript';
+
+const readings = schema([field('station', 'utf8'), field('count', 'int64')]);
+const data = tableFromRows([{ station: 'Oslo', count: 42n }], readings);
+const first: RowOf<typeof readings> | null = data.get(0);
+const names = data.select(['station']).slice(0, 10);
+for (const row of names) console.log(row.station?.toUpperCase());
+```
+
+Literal column lists keep just the selected keys across batches, slices and
+iteration. In `['id', ...extra]` and `[...extra, 'id']`, the result always
+includes `id`. Names chosen at runtime are optional. IPC projections keep the
+selected names and use `unknown` values because the input supplies its schema.
+Use `as const` on a shared column list to keep its literal names.
+
 ## Exchange geometry columns
 
 The `arrow-typescript/geo` entry point implements the
@@ -307,7 +329,9 @@ The default accepts physical EOF at a frame boundary. Set `requireEndMarker`
 when the writer always emits an explicit end marker. The reader keeps selected
 data stable as the producer reuses its buffers. Pass `signal` for cancellation.
 Use `close()` after schema inspection to release the source early. For a live
-channel that stays open after the marker, use `readIPCStream`.
+channel that stays open after the marker, use `readIPCStream`. Both APIs accept
+`signal` and `requireEndMarker`. Live reads stop at the first marker, and
+`requireEndMarker: true` reports a transport that ends before it arrives.
 
 ## Read Iceberg scans
 
@@ -340,7 +364,15 @@ console.log(result.numRows); // 80000
 batch as it arrives. Both readers accept `maxMetadataBytes` (64 MiB by
 default per header or footer), `maxBodyBytes` (2 GiB per encoded batch), and
 `maxDecodedBytes` (2 GiB across the decoded buffers in each batch). Choose
-limits to match your workload.
+limits to match your workload. The frozen `defaultIPCReadLimits` object
+exposes these defaults. Limits accept nonnegative safe integers, including
+zero, and allow exactly the configured number of bytes.
+
+Use `isIPCReadLimitError(error)` to identify a budget failure, or pass option
+names to narrow it, such as `isIPCReadLimitError(error, 'maxDecodedBytes')`.
+The error extends `RangeError`. Its `limitName` and `resource` name the option, `actual` is
+the first known byte count over `limit`, and `unit` is `'bytes'`. Range
+readers also report `maxProjectedBytes` for selected encoded data and padding.
 
 Access custom metadata on `table.schema.metadata`, each field’s `metadata`,
 `batch.metadata`, and `table.fileMetadata` for file footers. A record batch
@@ -434,7 +466,11 @@ console.log(offsets.get(0)?.nanoseconds); // 500n
 ```
 
 Use `{ kind: 'fixedSizeBinary', byteWidth: 16 }` for fixed-width bytes.
-Use `struct([field('x', 'int32')])` for a nested record.
+Use `struct([field('x', 'int32')])` for a nested record. When you pass the
+struct to `vectorFromArray`, TypeScript infers the field names and values.
+For example, the `x` field on a present record has type `number | null`.
+If the field name is a choice such as `'x' | 'y'`, check which key is present
+before using its value.
 Use `field('id', 'int32', false)` to require an ID on every present record.
 Record batches and IPC readers check required values along the selected paths
 and report the field name, such as `customer.id`. A null parent can keep

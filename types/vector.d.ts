@@ -1,6 +1,6 @@
 import { numericArrays, type DataType, type NumericType, type TypedArray, type ValueOf } from './schema.js';
 export type Values = readonly unknown[] | TypedArray;
-type InferredType<A extends Values> = A extends TypedArray ? {
+export type InferredType<A extends Values> = A extends TypedArray ? {
     [K in NumericType]: A[typeof Symbol.toStringTag] extends InstanceType<(typeof numericArrays)[K]>[typeof Symbol.toStringTag] ? K : never;
 }[NumericType] : A extends readonly (null | undefined)[] ? 'null' : A extends readonly (number | null | undefined)[] ? 'float64' : A extends readonly (bigint | null | undefined)[] ? 'int64' : A extends readonly (boolean | null | undefined)[] ? 'bool' : A extends readonly (string | null | undefined)[] ? 'utf8' : A extends readonly (Uint8Array | null | undefined)[] ? 'binary' : DataType;
 export declare function bytesOf(array: ArrayBufferView): Uint8Array;
@@ -82,4 +82,3 @@ export interface VectorBuffers {
 }
 /** Wrap an existing Arrow column without converting values through JS rows. */
 export declare function vectorFromBuffers<const T extends DataType>(type: T, input: VectorBuffers): Vector<T>;
-export {};

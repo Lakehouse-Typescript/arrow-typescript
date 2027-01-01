@@ -183,14 +183,18 @@ test('a batch cap covers all selected encoded ranges and coalesced padding befor
       return file.readBatch(0);
     }
     const columns = ['c', 'b', 'a'];
-    await assert.rejects(load({ columns, maxProjectedBytes: 15 }), /projected buffer limit/);
+    await assert.rejects(load({ columns, maxProjectedBytes: 15 }), {
+      name: 'IPCReadLimitError', resource: 'maxProjectedBytes', actual: 16, limit: 15, unit: 'bytes',
+    });
     assert.equal(source.reads.length, 4);
     const batch = await load({ columns, maxProjectedBytes: 16 });
     assert.deepEqual(batch.toArray(), [{ c: 3, b: 2, a: 1 }]);
     assert.deepEqual(source.reads.slice(4, 6).map(r => r[1]), [12, 4]);
     await assert.rejects(load({ maxProjectedBytes: 16 }), /projected buffer limit/);
     await assert.rejects(load({ columns: [], maxBodyBytes: 16 }), /body limit/);
-    await assert.rejects(load({ columns, maxDecodedBytes: 11 }), /decoded buffer limit/);
+    await assert.rejects(load({ columns, maxDecodedBytes: 11 }), {
+      name: 'IPCReadLimitError', resource: 'maxDecodedBytes', actual: 12, limit: 11, unit: 'bytes',
+    });
     assert.equal(source.reads.length, 4);
   }
 });

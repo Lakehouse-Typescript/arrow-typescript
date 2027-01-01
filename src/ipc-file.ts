@@ -1,6 +1,6 @@
 import type { BatchReader } from './ipc-batch.js';
 import { check, decodeMessage, decodeSchema, Meta, size, view } from './ipc-metadata.js';
-import type { readLimits } from './ipc-options.js';
+import { checkReadLimit, type readLimits } from './ipc-options.js';
 import type { IPCFileInput, IPCFileReadOptions } from './ipc-read.js';
 import { rangeReader } from './ipc-ranges.js';
 import { magic } from './ipc-write.js';
@@ -15,7 +15,7 @@ export function hasMagic(bytes: Uint8Array, offset: number) {
 function footerStart(trailer: Uint8Array, end: number, limits: ReadSettings) {
   check(end >= 8 && hasMagic(trailer, 4), 'missing file trailer');
   const length = view(trailer).getInt32(0, true);
-  check(length <= limits.maxMetadataBytes, 'footer metadata limit');
+  checkReadLimit('maxMetadataBytes', length, limits.maxMetadataBytes, 'footer metadata limit');
   check(length > 0 && end - length >= 8, 'footer length');
   return end - length;
 }
@@ -38,8 +38,8 @@ function fileIndex(bytes: Uint8Array, start: number, limits: ReadSettings) {
     const bodyStart = offset + metadataLength;
     check(offset >= 8 && metadataLength > 4 && bodyStart + bodyLength <= start, 'file block bounds');
     // Metadata length includes the legacy 4-byte or modern 8-byte prefix.
-    check(metadataLength - 8 <= limits.maxMetadataBytes, 'metadata limit');
-    check(bodyLength <= limits.maxBodyBytes, 'body limit');
+    checkReadLimit('maxMetadataBytes', metadataLength - 8, limits.maxMetadataBytes);
+    checkReadLimit('maxBodyBytes', bodyLength, limits.maxBodyBytes);
     return { offset, metadataLength, bodyStart, bodyLength };
   }
   return { info, dictionaries, records, locate, footer };
@@ -52,7 +52,7 @@ function blockMessage(bytes: Uint8Array, kind: BlockKind, bodyLength: number, li
   check(bytes.length > prefix, 'file block metadata length');
   const length = first === -1 ? data.getInt32(4, true) : first;
   check(length > 0 && length + prefix === bytes.length, 'file block metadata length');
-  check(length <= limits.maxMetadataBytes, 'metadata limit');
+  checkReadLimit('maxMetadataBytes', length, limits.maxMetadataBytes);
   const message = decodeMessage(bytes.subarray(prefix));
   check(message.kind === kind && message.length === bodyLength, 'file block header mismatch');
   return message;

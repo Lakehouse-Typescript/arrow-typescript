@@ -12,7 +12,7 @@ import {
 } from './schema.js';
 
 export type Values = readonly unknown[] | TypedArray;
-type InferredType<A extends Values> =
+export type InferredType<A extends Values> =
   A extends TypedArray ? { [K in NumericType]: A[typeof Symbol.toStringTag] extends InstanceType<(typeof numericArrays)[K]>[typeof Symbol.toStringTag] ? K : never }[NumericType] :
   A extends readonly (null | undefined)[] ? 'null' :
   A extends readonly (number | null | undefined)[] ? 'float64' :

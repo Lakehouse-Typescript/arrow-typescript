@@ -1,6 +1,6 @@
 import { check, size, view } from '../ipc-metadata.js';
 import { decodeLZ4, encodeLZ4 } from './lz4.js';
-import type { Compression, IPCReadOptions, IPCWriteOptions } from '../ipc-options.js';
+import { checkReadLimit, type Compression, type IPCReadOptions, type IPCWriteOptions } from '../ipc-options.js';
 
 interface Zlib {
   zstdCompressSync(data: Uint8Array): Uint8Array;
@@ -27,14 +27,16 @@ export function compress(bytes: Uint8Array, codec: Compression, zstd?: IPCWriteO
   return result;
 }
 
-export function decompress(bytes: Uint8Array, codec: Compression, remaining: number, zstd?: IPCReadOptions['zstd']) {
+export function decompress(
+  bytes: Uint8Array, codec: Compression, decodedBytes: number, maxDecodedBytes: number, zstd?: IPCReadOptions['zstd'],
+) {
   if (!bytes.length) return bytes;
   check(bytes.length >= 8, 'compressed buffer prefix');
   const declared = view(bytes).getBigInt64(0, true);
   const payload = bytes.subarray(8);
   if (declared === -1n) return payload;
   const length = size(declared);
-  check(length <= remaining, 'decoded buffer limit');
+  checkReadLimit('maxDecodedBytes', decodedBytes + length, maxDecodedBytes);
   if (codec === 'lz4') return decodeLZ4(payload, length);
   const result = zstd === undefined
     ? zlib().zstdDecompressSync(payload, { maxOutputLength: Math.max(1, length) })

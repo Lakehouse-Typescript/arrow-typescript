@@ -31,6 +31,38 @@ export type DataType = Primitive
   | { readonly kind: 'struct'; readonly fields: readonly Field[] };
 
 type ChildValue = string | number | boolean | bigint | Uint8Array | readonly unknown[] | Record<string, unknown>;
+// A field with a union name supplies one key at runtime. Check each tuple slot
+// before combining its name with the other columns.
+// A string or template index signature also accepts an empty object.
+type FixedName<Name extends string, All extends string = Name> =
+  Name extends unknown
+    ? [All] extends [Name]
+      ? Record<never, never> extends Record<Name, unknown> ? never : Name
+      : never
+    : never;
+// Tuple indices identify the prefix. A fixed suffix follows a variable number of names.
+type FixedSuffix<Names extends readonly string[], Found extends string = never> =
+  Names extends readonly [...infer Rest extends string[], infer Last extends string]
+    ? FixedSuffix<Rest, Found | FixedName<Last>> : Found;
+
+export type FixedColumns<Names extends readonly string[]> = {
+  [I in keyof Names & `${number}`]: FixedName<Names[I]>
+}[keyof Names & `${number}`] | (number extends Names['length'] ? FixedSuffix<Names> : never);
+
+type FixedNames<Fields extends readonly Field[]> = FixedColumns<{
+  [I in keyof Fields]: Fields[I]['name']
+}>;
+type StructRow<Fields extends readonly Field[]> = {
+  [F in Fields[number] as F['name']]: ValueOf<F['type']> | null
+};
+type WithFixedKeys<Row, Keys> =
+  keyof Row extends Keys ? Row : Partial<Row> & Pick<Row, keyof Row & Keys>;
+
+// Distribute over alternative tuples so each keeps its own shape.
+type StructValue<Fields extends readonly Field[]> = Fields extends unknown ?
+  string extends Fields[number]['name'] ? Record<string, unknown> :
+  WithFixedKeys<StructRow<Fields>, FixedNames<Fields>> : never;
+
 export type ValueOf<T extends DataType> =
   T extends 'null' ? null :
   T extends 'bool' ? boolean :
@@ -47,17 +79,17 @@ export type ValueOf<T extends DataType> =
   T extends { kind: 'runEndEncoded'; fields: readonly [Field, Field<infer C>] } ?
     DataType extends C ? ChildValue : ValueOf<C> :
   T extends { kind: 'denseUnion' | 'sparseUnion' } ? ChildValue :
-  T extends { kind: 'struct' } ? Record<string, unknown> : number;
+  T extends { kind: 'struct'; fields: infer Fields extends readonly Field[] } ? StructValue<Fields> : number;
 
 export type Metadata = Readonly<Record<string, string>>;
-export interface Field<T extends DataType = DataType> {
-  readonly name: string;
+export interface Field<T extends DataType = DataType, Name extends string = string> {
+  readonly name: Name;
   readonly type: T;
   readonly nullable: boolean;
   readonly metadata: Metadata;
 }
-export interface Schema {
-  readonly fields: readonly Field[];
+export interface Schema<Fields extends readonly Field[] = readonly Field[]> {
+  readonly fields: Fields;
   readonly metadata: Metadata;
 }
 
@@ -75,15 +107,17 @@ function validateField(f: Field) {
   validateType(f.type);
 }
 
-export function field<const T extends DataType>(
-  name: string, type: T, nullable = true, metadata: Metadata = {},
-): Field<T> {
+export function field<const T extends DataType, Name extends string = string>(
+  name: Name, type: T, nullable = true, metadata: Metadata = {},
+): Field<T, Name> {
   const result = { name, type, nullable, metadata };
   validateField(result);
   return result;
 }
 
-export function schema(fields: readonly Field[], metadata: Metadata = {}): Schema {
+export function schema<const Fields extends readonly Field[]>(
+  fields: Fields, metadata: Metadata = {},
+): Schema<readonly [...Fields]> {
   checkMetadata(metadata);
   const names = new Set<string>();
   for (const f of fields) {
@@ -142,7 +176,7 @@ export function union(kind: 'denseUnion' | 'sparseUnion', fields: readonly Field
   return result;
 }
 
-export function struct(fields: readonly Field[]) {
+export function struct<const Fields extends readonly Field[]>(fields: Fields) {
   return { kind: 'struct', fields: schema(fields).fields } as const;
 }
 

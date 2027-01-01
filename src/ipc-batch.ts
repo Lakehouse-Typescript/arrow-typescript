@@ -3,7 +3,7 @@ import { countValid } from './buffers/bitmap.js';
 import { isByteView, validateViews } from './buffers/byte-view.js';
 import { DictionaryVector } from './dictionary.js';
 import { decompress } from './buffers/compression.js';
-import type { Compression, readLimits } from './ipc-options.js';
+import { checkReadLimit, type Compression, type readLimits } from './ipc-options.js';
 import { check, size, view, type decodeMessage, type decodeSchema, type Meta } from './ipc-metadata.js';
 import { equal, field, intervalWidths, numericArrays, offsetWidth, physical, schema, type Field, type Schema } from './schema.js';
 import { RecordBatch } from './table.js';
@@ -152,7 +152,7 @@ export class BatchReader {
       compression = codec.byte(0) ? 'zstd' : 'lz4';
     }
     const { maxDecodedBytes, zstd } = this.limits;
-    let remaining = maxDecodedBytes;
+    let decodedBytes = 0;
     const rows = readCount(header.long(0));
     const nodes = header.vector(1, 16), buffers = header.vector(2, 16);
     const variadic = header.vector(4, 8);
@@ -171,17 +171,17 @@ export class BatchReader {
         if (collect && length) {
           // For compressed buffers, reject impossible budgets before issuing I/O.
           // The decoder checks the exact size once the payload arrives.
-          remaining -= compression ? minimum : length;
-          check(remaining >= 0, 'decoded buffer limit');
+          decodedBytes += compression ? minimum : length;
+          checkReadLimit('maxDecodedBytes', decodedBytes, maxDecodedBytes);
           collect.push({ offset, length });
         }
         return empty;
       }
       const bytes = body.subarray(offset, offset + length);
-      const decoded = compression ? decompress(bytes, compression, remaining, zstd) : bytes;
+      const decoded = compression ? decompress(bytes, compression, decodedBytes, maxDecodedBytes, zstd) : bytes;
       check(decoded.length >= minimum, 'buffer bounds');
-      remaining -= decoded.length;
-      check(remaining >= 0, 'decoded buffer limit');
+      decodedBytes += decoded.length;
+      checkReadLimit('maxDecodedBytes', decodedBytes, maxDecodedBytes);
       return decoded;
     }
     const read = (f: Field, expected?: number, skip = false): Vector | undefined => {

@@ -5,6 +5,17 @@ import {
   tableFromRows, timestamp, vectorFromArray,
 } from 'arrow-typescript';
 
+test('row shape follows the schema through projection, slicing and iteration', () => {
+  const values = tableFromRows([{ id: 1n }, { title: 'news' }]);
+  assert.deepEqual(values.toArray(), [{ id: 1n, title: null }, { id: null, title: 'news' }]);
+  const projection = values.select(['title']).slice(1);
+  assert.deepEqual(projection.get(0), { title: 'news' });
+  assert.deepEqual([...projection], [{ title: 'news' }]);
+  assert.deepEqual(projection.batches[0].select([]).toArray(), [{}]);
+  const columns = tableFromArrays({ id: Int32Array.of(1), value: vectorFromArray([2n], 'int64') });
+  assert.deepEqual(columns.select(['value']).concat(columns.select(['value'])).toArray(), [{ value: 2n }, { value: 2n }]);
+});
+
 test('row projection preserves nullable cells and independent vector contents', () => {
   const spec = schema([field('id', 'int64', false), field('__proto__', 'utf8'), field('values', list('int32'))]);
   const rows = Array.from({ length: 513 }, (_, i) => ({

@@ -58,6 +58,49 @@ test('a finite stream verifies physical EOF as well as optional explicit framing
   await assert.rejects(read([bytes], { requireEndMarker: 'yes' }), TypeError);
 });
 
+test('live reads enforce requested framing and stop at the first marker', async () => {
+  const clean = bytes.subarray(0, -8);
+  assert.equal((await Array.fromAsync(readIPCStream([clean]))).length, 2);
+  await assert.rejects(Array.fromAsync(readIPCStream([clean], strict)), /end marker/);
+  const unused = { [Symbol.asyncIterator]: assert.fail };
+  await assert.rejects(readIPCStream(unused, { requireEndMarker: 'yes' }).next(), TypeError);
+  const reason = new Error('cancelled before opening');
+  await assert.rejects(readIPCStream(unused, { signal: AbortSignal.abort(reason) }).next(), error => error === reason);
+  let closed = 0;
+  async function* live() {
+    try {
+      yield bytes;
+      assert.fail('pulled past the live end marker');
+    } finally {
+      closed++;
+    }
+  }
+  assert.equal((await Array.fromAsync(readIPCStream(live(), strict))).length, 2);
+  assert.equal(closed, 1);
+});
+
+test('abort interrupts a live pull and releases the input once', { timeout: 3000 }, async () => {
+  const controller = new AbortController();
+  const stalled = Promise.withResolvers();
+  let closed = 0;
+  const source = {
+    [Symbol.asyncIterator]() { return this; },
+    next() {
+      stalled.resolve();
+      return new Promise(() => {});
+    },
+    async return() { closed++; return { done: true }; },
+  };
+  const batches = readIPCStream(source, { signal: controller.signal });
+  const first = batches.next();
+  await stalled.promise;
+  const reason = new Error('stopped live pull');
+  controller.abort(reason);
+  await assert.rejects(first, error => error === reason);
+  await batches.return();
+  assert.equal(closed, 1);
+});
+
 test('retained batches own selected data when a transport refills its buffer', async () => {
   for (const compression of [undefined, 'lz4']) {
     const data = tableToIPC(table, 'stream', { dictionaryColumns: ['city'], compression });

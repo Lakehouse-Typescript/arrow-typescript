@@ -1,6 +1,6 @@
 import type { BatchBody, BatchReader } from './ipc-batch.js';
 import { check, type decodeMessage } from './ipc-metadata.js';
-import type { readLimits } from './ipc-options.js';
+import { checkReadLimit, type readLimits } from './ipc-options.js';
 import type { IPCFileInput, IPCFileReadOptions, IPCRangeSource, IPCReadRangeSource } from './ipc-read.js';
 
 function asRangeSource(input: IPCFileInput): IPCRangeSource | IPCReadRangeSource {
@@ -87,7 +87,7 @@ export function rangeReader(input: IPCFileInput, limits: ReturnType<typeof readL
     if (limits.columns) {
       return readBuffers(readMany, start, message.length, reader.ranges(message), maxProjectedBytes);
     }
-    check(message.length <= maxProjectedBytes, 'projected buffer limit');
+    checkReadLimit('maxProjectedBytes', message.length, maxProjectedBytes);
     return readAt(start, message.length);
   }
   return { size: source.size, readAt, readMany, readBody };
@@ -100,6 +100,7 @@ export async function readBuffers(
   readMany: ReturnType<typeof rangeReader>['readMany'], start: number, length: number, ranges: Range[],
   maxProjectedBytes = length,
 ): Promise<BatchBody> {
+  let projectedBytes = 0;
   ranges.sort((a, b) => a.offset - b.offset);
   const groups: (Range & { first: number; last: number })[] = [];
   for (let i = 0; i < ranges.length;) {
@@ -114,8 +115,8 @@ export async function readBuffers(
       end = Math.max(end, next.offset + next.length);
       j++;
     }
-    maxProjectedBytes -= end - first.offset;
-    check(maxProjectedBytes >= 0, 'projected buffer limit');
+    projectedBytes += end - first.offset;
+    checkReadLimit('maxProjectedBytes', projectedBytes, maxProjectedBytes);
     groups.push({ offset: start + first.offset, length: end - first.offset, first: i, last: j });
     i = j;
   }

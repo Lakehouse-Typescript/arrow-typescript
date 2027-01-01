@@ -2,7 +2,7 @@
 
 Build Apache Arrow tables from typed columns in TypeScript or JavaScript. Exchange record batches between Node.js and browsers using Arrow IPC files and streams.
 
-Node.js 22.15+ · [`arrow-typescript` on npm](https://www.npmjs.com/package/arrow-typescript) · [Quick start](#quick-start) · [Next step](#query-the-same-file-twice) · [Features](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
+Node.js 22.15+ · [`arrow-typescript` on npm](https://www.npmjs.com/package/arrow-typescript) · [Quick start](#quick-start) · [Install from source](#install-from-source) · [Next step](#query-the-same-file-twice) · [Features](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
 ## Quick start
 
@@ -72,3 +72,17 @@ console.log(geometryRows(received)[0]?.id); // 9007199254740993n
 The [portable orders example](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/portable-orders.md) gives Velox and DataFusion the same IPC file and Substrait plan. Compare the ordered IDs across pages to check both engines read the same rows.
 
 [Column and IPC guide](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md) · [Iceberg scans](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md#read-iceberg-scans) · [Development](https://github.com/Lakehouse-Typescript/arrow-typescript/blob/main/GUIDE.md#development)
+
+## Install from source
+
+From the repository root, build the package and try it in a temporary project.
+
+```sh
+npm install
+app=$(mktemp -d)
+npm pack --silent --pack-destination "$app"
+npm --prefix "$app" install "$app"/*.tgz
+(cd "$app" && node --input-type=module -e "import { tableFromArrays } from 'arrow-typescript'; console.log(tableFromArrays({ id: [1, 2] }).numRows)")
+```
+
+The new table has two rows, so the last command prints `2`.

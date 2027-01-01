@@ -1,27 +1,36 @@
-import { readLimits, type IPCReadLimits, type IPCReadOptions } from './ipc-options.js';
+import { checkReadLimit, readLimits, type IPCReadLimits, type IPCReadOptions } from './ipc-options.js';
 import { BatchReader, type BatchBody } from './ipc-batch.js';
 import { check, decodeMessage, decodeSchema, Meta, size, view } from './ipc-metadata.js';
 import { fileBlocks, hasMagic, rangeFileBlocks } from './ipc-file.js';
 import { readBuffers } from './ipc-ranges.js';
 import { readRangeStream } from './ipc-stream-range.js';
 import type { Schema, Metadata } from './schema.js';
-import { RecordBatch, Table } from './table.js';
+import { RecordBatch, Table, type ProjectedRow, type Row } from './table.js';
 
 type ReadSettings = ReturnType<typeof readLimits>;
 
-export interface IPCFile {
+type IPCRow<C extends readonly string[]> = ProjectedRow<Row, C>;
+// Infer a tuple from the caller alone, including fixed names after a spread.
+type ProjectedOptions<Options, C extends readonly string[]> = Omit<Options, 'columns'> & { columns: C };
+
+export interface IPCFile<R extends Row = Row> {
   readonly schema: Schema;
   readonly fileMetadata: Metadata;
   readonly numRecordBatches: number;
-  readBatch(index: number): RecordBatch;
+  readBatch(index: number): RecordBatch<R>;
 }
 
 /** Read dictionaries once and decode record batches on demand from the footer index. */
+export function openIPCFile<const C extends readonly string[]>(
+  input: Uint8Array | ArrayBuffer, options: ProjectedOptions<IPCReadOptions, C>,
+): IPCFile<IPCRow<C>>;
+export function openIPCFile(input: Uint8Array | ArrayBuffer, options?: IPCReadOptions): IPCFile;
 export function openIPCFile(input: Uint8Array | ArrayBuffer, options: IPCReadOptions = {}): IPCFile {
+  const limits = readLimits(options);
   const bytes = input instanceof Uint8Array
     ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength) : new Uint8Array(input);
   check(hasMagic(bytes, 0), 'missing file magic');
-  return readFile(bytes, readLimits(options));
+  return readFile(bytes, limits);
 }
 
 /** A stable, random-access byte source. Offsets are absolute and lengths are in bytes. */
@@ -49,11 +58,15 @@ export interface IPCFileReadOptions extends IPCReadOptions {
   maxProjectedBytes?: number;
 }
 
-export interface AsyncIPCFile extends Omit<IPCFile, 'readBatch'> {
-  readBatch(index: number): Promise<RecordBatch>;
+export interface AsyncIPCFile<R extends Row = Row> extends Omit<IPCFile<R>, 'readBatch'> {
+  readBatch(index: number): Promise<RecordBatch<R>>;
 }
 
 /** Open an IPC file by range, fetching only selected column buffers when projected. */
+export function openIPCFileAsync<const C extends readonly string[]>(
+  input: IPCFileInput, options: ProjectedOptions<IPCFileReadOptions, C>,
+): Promise<AsyncIPCFile<IPCRow<C>>>;
+export function openIPCFileAsync(input: IPCFileInput, options?: IPCFileReadOptions): Promise<AsyncIPCFile>;
 export async function openIPCFileAsync(input: IPCFileInput, options: IPCFileReadOptions = {}): Promise<AsyncIPCFile> {
   const { signal } = options;
   signal?.throwIfAborted();
@@ -113,6 +126,10 @@ class StreamReader {
   }
 }
 
+export function tableFromIPC<const C extends readonly string[]>(
+  input: Uint8Array | ArrayBuffer, options: ProjectedOptions<IPCReadOptions, C>,
+): Table<IPCRow<C>>;
+export function tableFromIPC(input: Uint8Array | ArrayBuffer, options?: IPCReadOptions): Table;
 export function tableFromIPC(input: Uint8Array | ArrayBuffer, options: IPCReadOptions = {}): Table {
   const limits = readLimits(options);
   const bytes = input instanceof Uint8Array
@@ -139,37 +156,42 @@ export interface IPCStreamReadOptions extends IPCReadOptions {
   requireEndMarker?: boolean;
 }
 
-export interface AsyncIPCStream {
+export interface AsyncIPCStream<R extends Row = Row> {
   readonly schema: Schema;
-  readonly batches: AsyncGenerator<RecordBatch>;
+  readonly batches: AsyncGenerator<RecordBatch<R>>;
   /** Release the input early, for example after inspecting the schema. */
   close(): Promise<void>;
 }
 
 export type IPCRangeStreamReadOptions = IPCStreamReadOptions & IPCFileReadOptions;
 
-export interface AsyncIPCRangeStream extends AsyncIPCStream {
+export interface AsyncIPCRangeStream<R extends Row = Row> extends AsyncIPCStream<R> {
   /** All source fields, even for a count-only projection. */
   readonly sourceSchema: Schema;
 }
 
 /** Read a finite IPC stream from storage by range, skipping unselected buffers. */
+export function openIPCRangeStream<const C extends readonly string[]>(
+  input: IPCFileInput, options: ProjectedOptions<IPCRangeStreamReadOptions, C>,
+): Promise<AsyncIPCRangeStream<IPCRow<C>>>;
+export function openIPCRangeStream(input: IPCFileInput, options?: IPCRangeStreamReadOptions): Promise<AsyncIPCRangeStream>;
 export function openIPCRangeStream(
   input: IPCFileInput, options: IPCRangeStreamReadOptions = {},
 ): Promise<AsyncIPCRangeStream> {
   return readRangeStream(input, options);
 }
 
-type StreamInput = AsyncIterable<Uint8Array> | Iterable<Uint8Array>;
+export type IPCStreamInput = AsyncIterable<Uint8Array> | Iterable<Uint8Array>;
 
 /** Open one finite stream. Exhaust batches to verify the end of the transport. */
-export async function openIPCStream(source: StreamInput, options: IPCStreamReadOptions = {}): Promise<AsyncIPCStream> {
-  const { signal, requireEndMarker = false } = options;
-  if (typeof requireEndMarker !== 'boolean') throw new TypeError('Expected a boolean requireEndMarker');
+export function openIPCStream<const C extends readonly string[]>(
+  source: IPCStreamInput, options: ProjectedOptions<IPCStreamReadOptions, C>,
+): Promise<AsyncIPCStream<IPCRow<C>>>;
+export function openIPCStream(source: IPCStreamInput, options?: IPCStreamReadOptions): Promise<AsyncIPCStream>;
+export async function openIPCStream(source: IPCStreamInput, options: IPCStreamReadOptions = {}): Promise<AsyncIPCStream> {
+  const { signal } = options;
   const stop = new AbortController();
-  const frames = decodeStream(source, options, {
-    signal: signal ? AbortSignal.any([signal, stop.signal]) : stop.signal, requireEndMarker,
-  });
+  const frames = decodeStream(source, options, signal ? AbortSignal.any([signal, stop.signal]) : stop.signal);
   const first = await frames.next();
   check(!first.done && !(first.value instanceof RecordBatch), 'missing schema');
   return {
@@ -185,8 +207,13 @@ export async function openIPCStream(source: StreamInput, options: IPCStreamReadO
   };
 }
 
+/** Read live batches through the first end marker, releasing the transport on cancellation. */
+export function readIPCStream<const C extends readonly string[]>(
+  source: IPCStreamInput, options: ProjectedOptions<IPCStreamReadOptions, C>,
+): AsyncGenerator<RecordBatch<IPCRow<C>>>;
+export function readIPCStream(source: IPCStreamInput, options?: IPCStreamReadOptions): AsyncGenerator<RecordBatch>;
 export async function* readIPCStream(
-  source: StreamInput, options: IPCReadOptions = {},
+  source: IPCStreamInput, options: IPCStreamReadOptions = {},
 ): AsyncGenerator<RecordBatch> {
   // Live transports can continue after a marker. Only openIPCStream reads to EOF.
   for await (const frame of decodeStream(source, options)) {
@@ -195,11 +222,15 @@ export async function* readIPCStream(
 }
 
 async function* decodeStream(
-  source: StreamInput, options: IPCReadOptions,
-  finite?: { signal: AbortSignal; requireEndMarker: boolean },
+  source: IPCStreamInput, options: IPCStreamReadOptions, finiteSignal?: AbortSignal,
 ): AsyncGenerator<Schema | RecordBatch> {
-  const signal = finite?.signal;
+  const finite = finiteSignal !== undefined;
+  const signal = finiteSignal ?? options.signal;
   signal?.throwIfAborted();
+  const { requireEndMarker = false } = options;
+  if (typeof requireEndMarker !== 'boolean') {
+    throw new TypeError('Expected a boolean requireEndMarker');
+  }
   const limits = readLimits(options);
   // Ordinary chunk arrays provide stable storage. Iterators may refill one
   // buffer on the next pull, while a header, projected range or dictionary is still in use.
@@ -309,7 +340,7 @@ async function* decodeStream(
       signal?.throwIfAborted();
       const prefix = await take(4, 'allowEOF');
       if (!prefix.length) {
-        check(!finite?.requireEndMarker, 'missing stream end marker');
+        check(!requireEndMarker, 'missing stream end marker');
         break;
       }
       let length = view(prefix).getInt32(0, true);
@@ -318,9 +349,9 @@ async function* decodeStream(
         if (finite) check(!pending.length && !(await nextChunk()).length, 'trailing bytes after stream');
         break;
       }
-      check(length <= limits.maxMetadataBytes, 'metadata limit');
+      checkReadLimit('maxMetadataBytes', length, limits.maxMetadataBytes);
       const message = decodeMessage(await take(length));
-      check(message.length <= limits.maxBodyBytes, 'body limit');
+      checkReadLimit('maxBodyBytes', message.length, limits.maxBodyBytes);
       const batch = stream.accept(message, await takeBody(message));
       signal?.throwIfAborted();
       if (batch) yield batch;
@@ -341,16 +372,25 @@ async function* decodeStream(
   }
 }
 
+export interface IPCMessageReader<R extends Row = Row> {
+  readonly schema: Schema | undefined;
+  read(header: Uint8Array, body: Uint8Array): RecordBatch<R> | undefined;
+}
+
 /** Consume the separate header and body supplied by message-based transports. */
+export function createIPCMessageReader<const C extends readonly string[]>(
+  options: ProjectedOptions<IPCReadOptions, C>,
+): IPCMessageReader<IPCRow<C>>;
+export function createIPCMessageReader(options?: IPCReadOptions): IPCMessageReader;
 export function createIPCMessageReader(options: IPCReadOptions = {}) {
   const limits = readLimits(options);
   const stream = new StreamReader(limits);
   return {
     get schema(): Schema | undefined { return stream.reader?.schema; },
     read(header: Uint8Array, body: Uint8Array): RecordBatch | undefined {
-      check(header.length <= limits.maxMetadataBytes, 'metadata limit');
+      checkReadLimit('maxMetadataBytes', header.length, limits.maxMetadataBytes);
       const message = decodeMessage(header);
-      check(message.length <= limits.maxBodyBytes, 'body limit');
+      checkReadLimit('maxBodyBytes', message.length, limits.maxBodyBytes);
       check(body.length === message.length, 'message body length mismatch');
       return stream.accept(message, body);
     },
@@ -372,9 +412,9 @@ function* streamFrames(bytes: Uint8Array, limits: ReadSettings) {
       check(pos === bytes.length, 'trailing bytes after stream');
       break;
     }
-    check(length <= limits.maxMetadataBytes, 'metadata limit');
+    checkReadLimit('maxMetadataBytes', length, limits.maxMetadataBytes);
     const message = decodeMessage(take(length));
-    check(message.length <= limits.maxBodyBytes, 'body limit');
+    checkReadLimit('maxBodyBytes', message.length, limits.maxBodyBytes);
     yield { message, body: take(message.length) };
   }
 }

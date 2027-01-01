@@ -1,6 +1,6 @@
 import { BatchReader } from './ipc-batch.js';
 import { check, decodeMessage, decodeSchema, view } from './ipc-metadata.js';
-import { readLimits } from './ipc-options.js';
+import { checkReadLimit, readLimits } from './ipc-options.js';
 import { rangeReader } from './ipc-ranges.js';
 import type { AsyncIPCRangeStream, IPCFileInput, IPCRangeStreamReadOptions } from './ipc-read.js';
 
@@ -41,7 +41,7 @@ export async function readRangeStream(
       return;
     }
     check(length >= 4, 'invalid metadata length');
-    check(length <= limits.maxMetadataBytes, 'metadata limit');
+    checkReadLimit('maxMetadataBytes', length, limits.maxMetadataBytes);
     check(length <= remaining - width, 'truncated stream');
     const data = await readAt(offset + 8, length + width - 8);
     let header = data;
@@ -52,7 +52,7 @@ export async function readRangeStream(
     }
     const message = decodeMessage(header);
     offset += width + length;
-    check(message.length <= limits.maxBodyBytes, 'body limit');
+    checkReadLimit('maxBodyBytes', message.length, limits.maxBodyBytes);
     check(message.length <= size - offset, 'truncated stream');
     return message;
   }
