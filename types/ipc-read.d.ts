@@ -1,3 +1,4 @@
+/// <reference lib="esnext.disposable" preserve="true" />
 import { type IPCReadLimits, type IPCReadOptions } from './ipc-options.js';
 import type { Schema, Metadata } from './schema.js';
 import { RecordBatch, Table, type ProjectedRow, type Row } from './table.js';
@@ -49,7 +50,7 @@ export interface IPCStreamReadOptions extends IPCReadOptions {
     /** Require an explicit end marker in addition to transport EOF. */
     requireEndMarker?: boolean;
 }
-export interface AsyncIPCStream<R extends Row = Row> {
+export interface AsyncIPCStream<R extends Row = Row> extends AsyncDisposable {
     readonly schema: Schema;
     readonly batches: AsyncGenerator<RecordBatch<R>>;
     /** Release the input early, for example after inspecting the schema. */

@@ -76,13 +76,15 @@ export async function readRangeStream(
     }
   }
   const batches = readBatches();
+  async function close() {
+    stop.abort();
+    await batches.return(undefined);
+  }
   return {
     schema: reader.schema,
     sourceSchema: info.schema,
     batches,
-    async close() {
-      stop.abort();
-      await batches.return(undefined);
-    },
+    close,
+    [Symbol.asyncDispose]: close,
   };
 }

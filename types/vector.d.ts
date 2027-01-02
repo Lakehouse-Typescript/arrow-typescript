@@ -1,11 +1,9 @@
 import { numericArrays, type DataType, type NumericType, type TypedArray, type ValueOf } from './schema.js';
-export type Values = readonly unknown[] | TypedArray;
+import { type Values } from './vector-input.js';
+export { type Values, bytesOf, property, isRow } from './vector-input.js';
 export type InferredType<A extends Values> = A extends TypedArray ? {
     [K in NumericType]: A[typeof Symbol.toStringTag] extends InstanceType<(typeof numericArrays)[K]>[typeof Symbol.toStringTag] ? K : never;
 }[NumericType] : A extends readonly (null | undefined)[] ? 'null' : A extends readonly (number | null | undefined)[] ? 'float64' : A extends readonly (bigint | null | undefined)[] ? 'int64' : A extends readonly (boolean | null | undefined)[] ? 'bool' : A extends readonly (string | null | undefined)[] ? 'utf8' : A extends readonly (Uint8Array | null | undefined)[] ? 'binary' : DataType;
-export declare function bytesOf(array: ArrayBufferView): Uint8Array;
-export declare function property(row: unknown, name: string): unknown;
-export declare function isRow(value: unknown): value is Record<string, unknown>;
 export interface Layout {
     deferred?: true;
     length: number;

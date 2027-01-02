@@ -307,3 +307,13 @@ test('abort and close reach active requests, stop queued work and preserve cance
     assert.equal(count, cancel === 'open' ? 1 : 2);
   }
 });
+
+test('disposing a range stream releases the paused reader without pulling a batch', async () => {
+  const input = fragmented(tableToIPC(tableFromArrays({ id: [1, 2] })));
+  const stream = await openIPCRangeStream(input);
+  const reads = input.reads.length;
+  await stream[Symbol.asyncDispose]();
+  await stream.close();
+  assert.equal((await stream.batches.next()).done, true);
+  assert.equal(input.reads.length, reads);
+});

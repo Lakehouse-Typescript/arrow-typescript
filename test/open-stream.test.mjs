@@ -22,7 +22,7 @@ test('schema projection precedes the first batch and close releases a paused sou
   }
   const stream = await openIPCStream(source(), { columns: ['city', 'id'] });
   assert.deepEqual(stream.schema.fields.map(f => f.name), ['city', 'id']);
-  await Promise.all([stream.close(), stream.close()]);
+  await Promise.all([stream.close(), stream[Symbol.asyncDispose]()]);
   assert.equal(closed, 1);
   assert.equal((await stream.batches.next()).done, true);
 });

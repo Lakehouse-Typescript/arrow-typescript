@@ -1,3 +1,4 @@
+/// <reference lib="esnext.disposable" preserve="true" />
 import { checkReadLimit, readLimits, type IPCReadLimits, type IPCReadOptions } from './ipc-options.js';
 import { BatchReader, type BatchBody } from './ipc-batch.js';
 import { check, decodeMessage, decodeSchema, Meta, size, view } from './ipc-metadata.js';
@@ -156,7 +157,7 @@ export interface IPCStreamReadOptions extends IPCReadOptions {
   requireEndMarker?: boolean;
 }
 
-export interface AsyncIPCStream<R extends Row = Row> {
+export interface AsyncIPCStream<R extends Row = Row> extends AsyncDisposable {
   readonly schema: Schema;
   readonly batches: AsyncGenerator<RecordBatch<R>>;
   /** Release the input early, for example after inspecting the schema. */
@@ -194,16 +195,18 @@ export async function openIPCStream(source: IPCStreamInput, options: IPCStreamRe
   const frames = decodeStream(source, options, signal ? AbortSignal.any([signal, stop.signal]) : stop.signal);
   const first = await frames.next();
   check(!first.done && !(first.value instanceof RecordBatch), 'missing schema');
+  async function close() {
+    const done = frames.return(undefined);
+    stop.abort();
+    await done;
+  }
   return {
     schema: first.value,
     // The only schema was consumed above. Returning the paused iterator directly
     // lets callers release it even before asking for the first record batch.
     batches: frames as AsyncGenerator<RecordBatch>,
-    async close() {
-      const done = frames.return(undefined);
-      stop.abort();
-      await done;
-    },
+    close,
+    [Symbol.asyncDispose]: close,
   };
 }
 
