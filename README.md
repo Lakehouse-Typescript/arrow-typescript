@@ -1,4 +1,4 @@
-# Arrow TypeScript
+# Arrow TypeScript - Read and write Apache Arrow IPC files and streams
 
 Build Apache Arrow tables from typed columns in TypeScript or JavaScript. Exchange record batches between Node.js and browsers using Arrow IPC files and streams.
 
